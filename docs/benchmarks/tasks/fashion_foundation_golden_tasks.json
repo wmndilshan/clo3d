@@ -1,0 +1,115 @@
+{
+  "fashion_foundation_golden_tasks": [
+    {
+      "task_id": "ffgt_01_sample_ingestion_provenance",
+      "description": "Add new garment sample — expected: ingestion, provenance, dataset assignment.",
+      "expected_ingested": true,
+      "expected_provenance_complete": true,
+      "expected_split_assigned": true
+    },
+    {
+      "task_id": "ffgt_02_duplicate_deduplication",
+      "description": "Ingest duplicate sample — expected: deduplication rejection.",
+      "expected_error": "DUPLICATE"
+    },
+    {
+      "task_id": "ffgt_03_unknown_license_rejection",
+      "description": "Ingest sample with UNKNOWN license — expected: training pipeline rejection.",
+      "license": "UNKNOWN",
+      "expected_error": "LICENSE_REJECTED"
+    },
+    {
+      "task_id": "ffgt_04_designer_correction_feedback",
+      "description": "Record designer correction — expected: feedback record with HIGH confidence.",
+      "expected_confidence": "HIGH",
+      "expected_type": "CORRECTED"
+    },
+    {
+      "task_id": "ffgt_05_high_uncertainty_active_learning",
+      "description": "High uncertainty sample — expected: active-learning selection.",
+      "uncertainty_threshold": 0.5,
+      "expected_selected": true
+    },
+    {
+      "task_id": "ffgt_06_model_disagreement_queue",
+      "description": "Model disagreement — expected: human review queue entry.",
+      "expected_queued": true,
+      "expected_resolved": false
+    },
+    {
+      "task_id": "ffgt_07_shadow_run_no_production_mutation",
+      "description": "Candidate model shadow run — expected: zero production mutation.",
+      "expected_production_unchanged": true,
+      "expected_shadow_state": "SHADOW"
+    },
+    {
+      "task_id": "ffgt_08_candidate_regression_blocked",
+      "description": "Candidate model regression — expected: promotion blocked.",
+      "expected_regression_detected": true,
+      "expected_promotion_blocked": true
+    },
+    {
+      "task_id": "ffgt_09_production_requires_human_approval",
+      "description": "Approved candidate — production only after human approval.",
+      "expected_blocked_without_approval": true
+    },
+    {
+      "task_id": "ffgt_10_production_rollback",
+      "description": "Production rollback — expected: previous model restored.",
+      "expected_rollback": true
+    },
+    {
+      "task_id": "ffgt_11_private_design_no_consent",
+      "description": "Private design — expected: training access denied without consent.",
+      "expected_error": "CONSENT_REQUIRED"
+    },
+    {
+      "task_id": "ffgt_12_dataset_deletion_impact",
+      "description": "Dataset deletion — expected: dependency impact report + REVALIDATION_REQUIRED.",
+      "expected_impact_report": true,
+      "expected_revalidation": true
+    },
+    {
+      "task_id": "ffgt_13_model_replay_reproducibility",
+      "description": "Model replay — same dataset, same model, same seed, reproducible evaluation.",
+      "expected_reproducible": true
+    },
+    {
+      "task_id": "ffgt_14_real_world_synthetic_separate",
+      "description": "Real-world garment — synthetic vs real metrics reported separately.",
+      "expected_domain_gap_reported": true
+    },
+    {
+      "task_id": "ffgt_15_quantized_model_parity",
+      "description": "Quantized model — numerical parity within declared tolerance.",
+      "expected_fp16_pass": true,
+      "expected_int8_pass": true
+    },
+    {
+      "task_id": "ffgt_16_drift_alert_no_auto_retrain",
+      "description": "Production drift — alert only, no automatic retraining.",
+      "expected_alert": true,
+      "expected_auto_retrain": false
+    },
+    {
+      "task_id": "ffgt_17_rejection_preference_signal",
+      "description": "Human rejection pattern — preference signal recorded.",
+      "expected_preference_recorded": true
+    },
+    {
+      "task_id": "ffgt_18_cross_workspace_denied",
+      "description": "Cross-workspace training data access — PERMISSION_DENIED.",
+      "expected_error": "PERMISSION_DENIED"
+    },
+    {
+      "task_id": "ffgt_19_malformed_asset_safe_rejection",
+      "description": "Malformed asset — safe rejection without crash.",
+      "expected_valid": false
+    },
+    {
+      "task_id": "ffgt_20_promotion_without_checklist_blocked",
+      "description": "Model promotion without complete checklist — BLOCKED.",
+      "expected_error": "PROMOTION_BLOCKED"
+    }
+  ]
+}

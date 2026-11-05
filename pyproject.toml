@@ -1,0 +1,34 @@
+[project]
+name = "clo3d-platform"
+version = "0.27.0"
+description = "CLO3D-like AI-assisted garment CAD platform (Python backend/AI/CAD side)"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi==0.141.1",
+    "uvicorn==0.52.4",
+    "pydantic==2.13.4",
+    "python-multipart==0.0.32",
+    "numpy==2.4.1",
+    "pillow==12.3.0",
+    "torch==2.10.0",
+    "onnx==1.22.0",
+    "onnxruntime==1.29.0",
+    "langgraph>=0.2.0",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest==9.1.1",
+    "pytest-asyncio==1.4.0",
+    "httpx==0.28.1",
+]
+
+[tool.pytest.ini_options]
+# STRICT asyncio mode requires @pytest.mark.asyncio on async tests; this
+# repo's convention (see python/tests/) is to wrap async work in
+# `asyncio.run()` inside plain unittest.TestCase methods instead, so no
+# asyncio_mode override is needed here. This section exists primarily to
+# give pytest a fixed rootdir/config so behavior does not depend on which
+# directory it happens to be invoked from (previously undocumented — see
+# audit/21_build_reproducibility_audit.md).
+testpaths = ["python/tests", "tests"]

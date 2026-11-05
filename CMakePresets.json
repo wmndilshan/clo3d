@@ -1,0 +1,52 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 22, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "mingw",
+      "displayName": "MinGW Makefiles Release (verified working toolchain)",
+      "description": "The only toolchain independently verified by the Phase 27 foundation-recovery audit to configure and build clo3d_desktop.exe successfully (see audit/21_build_reproducibility_audit.md section 1b). CMake's own default-generator auto-detection previously picked an incompatible VS2015/x86 toolset that cannot compile C++20 at all.",
+      "generator": "MinGW Makefiles",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_STANDARD": "20",
+        "CMAKE_CXX_STANDARD_REQUIRED": "ON"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "MinGW Makefiles Debug",
+      "description": "Debug build (Phase 27 Wave 4, P2-6/Phase 8): full debug symbols, no optimization, C/C++ assert() left enabled (NDEBUG is not defined by CMAKE_BUILD_TYPE=Debug). Uses the same MinGW generator and dependency-discovery rules as the 'mingw' preset, in a SEPARATE binary directory (build-debug) so Debug and Release object files/caches never collide. Independently verified working in this wave (see audit/wave4_verification.md) — configure, build, and ctest all succeed.",
+      "generator": "MinGW Makefiles",
+      "binaryDir": "${sourceDir}/build-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_STANDARD": "20",
+        "CMAKE_CXX_STANDARD_REQUIRED": "ON",
+        "FETCHCONTENT_FULLY_DISCONNECTED": "ON",
+        "FETCHCONTENT_SOURCE_DIR_GLFW": "${sourceDir}/build/_deps/glfw-src",
+        "FETCHCONTENT_SOURCE_DIR_GLM": "${sourceDir}/build/_deps/glm-src",
+        "FETCHCONTENT_SOURCE_DIR_IMGUI": "${sourceDir}/build/_deps/imgui-src",
+        "FETCHCONTENT_SOURCE_DIR_JSON": "${sourceDir}/build/_deps/json-src"
+      }
+    },
+    {
+      "name": "vs2022",
+      "displayName": "Visual Studio 17 2022 x64",
+      "description": "Use if a properly registered VS2022 (with C++20 support, MSVC 19.3x+) install is available. Not verified to build in the Phase 27 audit environment because CMake could not discover a VS2022 instance there (audit/21_build_reproducibility_audit.md Finding 1) — this preset is provided for developers with a working VS2022 install, not independently confirmed.",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build-vs2022"
+    }
+  ],
+  "buildPresets": [
+    { "name": "mingw", "configurePreset": "mingw", "jobs": 4 },
+    { "name": "debug", "configurePreset": "debug", "jobs": 2 },
+    { "name": "vs2022", "configurePreset": "vs2022", "configuration": "RelWithDebInfo" }
+  ],
+  "testPresets": [
+    { "name": "mingw", "configurePreset": "mingw", "output": { "outputOnFailure": true }, "filter": { "exclude": { "name": "test_backend_client_live_server" } } },
+    { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true }, "filter": { "exclude": { "name": "test_backend_client_live_server" } } }
+  ]
+}

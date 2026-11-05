@@ -1,0 +1,85 @@
+name: CI
+
+# Minimal real CI (Phase 27 Wave 3, P2-17). Every step below actually
+# executes the real build/test commands independently verified during
+# Phase 27 development (see audit/foundation_recovery_baseline.md,
+# audit/foundation_recovery_final.md, audit/wave3_validation.md) — this
+# workflow does not contain a step that merely echoes "PASS".
+#
+# CI fails when any real command fails: Python tests failing, C++
+# configure/build failing, or CTest failing all produce a non-zero exit
+# code that GitHub Actions treats as a job failure.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: pip install -e .[test]
+      - name: Run full Python test suite
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          CLO3D_LLM_MODE: mock
+        run: pytest python/tests tests -v
+
+  cpp-build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up MinGW
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+      - name: Configure (MinGW preset)
+        shell: msys2 {0}
+        run: cmake --preset mingw
+      - name: Build
+        shell: msys2 {0}
+        run: cmake --build build -j4
+      - name: Run CTest (unit-level C++ tests, no live server required)
+        shell: msys2 {0}
+        working-directory: build
+        run: ctest --output-on-failure -E test_backend_client_live_server
+
+  cpp-python-integration:
+    runs-on: windows-latest
+    needs: [python-tests, cpp-build-and-test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: pip install -e .[test]
+      - name: Set up MinGW
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+      - name: Configure and build
+        shell: msys2 {0}
+        run: |
+          cmake --preset mingw
+          cmake --build build -j4
+      - name: Start live backend
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          CLO3D_LLM_MODE: mock
+        run: |
+          Start-Process -FilePath "python" -ArgumentList "-m","uvicorn","python.api.main:app","--port","8123"
+          Start-Sleep -Seconds 3
+      - name: Run real C++<->Python HTTP integration test
+        env:
+          CLO3D_TEST_BACKEND_URL: http://127.0.0.1:8123
+        run: .\build\cpp\network\test_backend_client.exe

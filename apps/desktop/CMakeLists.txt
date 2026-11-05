@@ -1,0 +1,33 @@
+add_executable(clo3d_desktop src/main.cpp src/AppShell.cpp)
+
+target_include_directories(clo3d_desktop PRIVATE ${CMAKE_SOURCE_DIR} include ${imgui_SOURCE_DIR})
+
+target_link_libraries(clo3d_desktop PRIVATE
+    glfw
+    glad
+    imgui_lib
+    glm::glm
+    clo3d_core
+    clo3d_geometry
+    clo3d_avatar
+    clo3d_garment
+    clo3d_pattern
+    clo3d_scene
+    clo3d_rendering
+    clo3d_commands
+    clo3d_tools
+    clo3d_serialization
+    clo3d_export
+    clo3d_jobs
+    clo3d_temporal
+    clo3d_physics
+    clo3d_fitting
+    opengl32
+    winhttp
+)
+
+if(BUILD_TESTING)
+    # Launches the real desktop app, fits the default garment on the SMPL avatar, renders 3 frames and exits.
+    add_test(NAME desktop_smoke COMMAND clo3d_desktop --smoke-frames 3 --wait-fit --view3d)
+    set_tests_properties(desktop_smoke PROPERTIES TIMEOUT 300 PASS_REGULAR_EXPRESSION "SMOKE frames=3 fitted=1")
+endif()

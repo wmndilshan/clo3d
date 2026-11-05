@@ -1,0 +1,11 @@
+zdecn_walk.smplmotion
+zdecn_jump.smplmotion
+zdecn_squat.smplmotion
+zdecn_spin.smplmotion
+zdecn_dance_step.smplmotion
+zdecn_dance_mandiya.smplmotion
+zdecn_dance_turn.smplmotion
+zdecn_moonwalk.smplmotion
+zdecn_pop_hits.smplmotion
+zdecn_pose_point.smplmotion
+zdecn_toe_stand.smplmotion

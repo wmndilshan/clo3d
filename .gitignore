@@ -1,0 +1,80 @@
+# ---------------------------------------------------------------------------
+# CLO3D Atelier - git ignore rules (see docs/engineering/REPOSITORY_CLEANUP_REPORT.md
+# for the reasoning behind each rule). Never add broad asset rules such as
+# *.bin, *.obj, *.png, *.json or *.md: data/ and docs/ contain required assets
+# and engineering evidence with those extensions.
+# ---------------------------------------------------------------------------
+
+# CMake / native build outputs (CMakePresets.json: build, build-debug, build-vs2022)
+/build/
+/build-*/
+/cmake-build-*/
+CMakeUserPresets.json
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+compile_commands.json
+*.o
+*.a
+*.lib
+*.exp
+*.ilk
+*.pdb
+*.gch
+
+# Python
+**/__pycache__/
+*.py[cod]
+/.pytest_cache/
+/.mypy_cache/
+/.ruff_cache/
+/.venv/
+/venv/
+*.egg-info/
+
+# Outputs written to the working directory by tests, benchmarks and the
+# artifact store (regenerated on every run; quarantined during the
+# 2026-11-06 cleanup)
+/artifacts/
+/export_package/
+/test_export/
+/tech_packs/
+/test_tech_packs/
+/phase*_benchmark.json
+/phase*_realworld_benchmark.json
+/phase*_production_benchmark.json
+python/benchmarks/phase10_image_observation_benchmark.json
+test_saree_outfit_roundtrip.json
+
+# Runtime logs and transient reports
+*.log
+out.txt
+parity_out.log
+
+# Local editor / tool state
+/.cache/
+/.idea/
+/.vscode/
+/.vs/
+*.user
+*.suo
+imgui.ini
+.claude/scheduled_tasks.lock
+.claude/settings.local.json
+
+# OS metadata
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Secrets (keep templates)
+.env
+.env.*
+!.env.example
+!.env.template
+*.pem
+*.key
+*.pfx
+*.p12

@@ -1,0 +1,120 @@
+{
+  "$schema": "https://clo3d.internal/schemas/fabric_measurement_v1.json",
+  "schema_version": "1.0.0",
+  "specimen_id": "SYNTHETIC_ORTHOTROPIC_FIXTURE_O1",
+  "name": "Orthotropic Synthetic Ground Truth Fixture O1",
+  "fabric_construction": "synthetic_orthotropic",
+  "weave_knit_type": "none",
+  "fiber_composition": [
+    {
+      "fiber": "synthetic_model",
+      "fraction": 1.0
+    }
+  ],
+  "areal_density": {
+    "value": 200.0,
+    "unit": "g/m2",
+    "method": "ANALYTICAL_MODEL"
+  },
+  "thickness": {
+    "value": 0.4,
+    "unit": "mm",
+    "method": "ANALYTICAL_MODEL"
+  },
+  "environmental_conditions": {
+    "temperature_C": 20.0,
+    "relative_humidity_pct": 65.0,
+    "standard": "SIMULATION_IDEAL"
+  },
+  "provenance": {
+    "data_origin": "ILLUSTRATIVE_SYNTHETIC_FIXTURE",
+    "laboratory_or_source": "In Silico Orthotropic Reference Generator",
+    "operator": "Calibration Optimizer Test Suite",
+    "measurement_date": "2026-09-17T00:00:00Z",
+    "instrument_details": "Orthotropic 2D XPBD Ground Truth Model",
+    "license": "MIT / Project Internal",
+    "usage_restrictions": "Software optimizer testing only; forbidden for physical validation claims"
+  },
+  "tensile_measurements": [
+    {
+      "direction": "warp",
+      "test_method": "ANALYTICAL_ORTHOTROPIC",
+      "gauge_length": {
+        "value": 100.0,
+        "unit": "mm"
+      },
+      "specimen_width": {
+        "value": 50.0,
+        "unit": "mm"
+      },
+      "raw_curve": [
+        {
+          "strain": 0.0,
+          "force_N": 0.0,
+          "line_tension_N_m": 0.0
+        },
+        {
+          "strain": 0.05,
+          "force_N": 3.75,
+          "line_tension_N_m": 75.0
+        },
+        {
+          "strain": 0.1,
+          "force_N": 7.5,
+          "line_tension_N_m": 150.0
+        }
+      ],
+      "initial_tangent_modulus_N_m": 1500.0,
+      "secant_modulus_5pct_N_m": 1500.0
+    },
+    {
+      "direction": "weft",
+      "test_method": "ANALYTICAL_ORTHOTROPIC",
+      "gauge_length": {
+        "value": 100.0,
+        "unit": "mm"
+      },
+      "specimen_width": {
+        "value": 50.0,
+        "unit": "mm"
+      },
+      "raw_curve": [
+        {
+          "strain": 0.0,
+          "force_N": 0.0,
+          "line_tension_N_m": 0.0
+        },
+        {
+          "strain": 0.05,
+          "force_N": 2.0,
+          "line_tension_N_m": 40.0
+        },
+        {
+          "strain": 0.1,
+          "force_N": 4.0,
+          "line_tension_N_m": 80.0
+        }
+      ],
+      "initial_tangent_modulus_N_m": 800.0,
+      "secant_modulus_5pct_N_m": 800.0
+    }
+  ],
+  "bending_measurements": [
+    {
+      "direction": "warp",
+      "test_method": "ANALYTICAL_ORTHOTROPIC",
+      "flexural_rigidity": {
+        "value": 50.0,
+        "unit": "uN*m"
+      }
+    },
+    {
+      "direction": "weft",
+      "test_method": "ANALYTICAL_ORTHOTROPIC",
+      "flexural_rigidity": {
+        "value": 20.0,
+        "unit": "uN*m"
+      }
+    }
+  ]
+}

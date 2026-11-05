@@ -1,0 +1,37 @@
+# Formatting defaults matching the existing sources. Do not reformat files
+# wholesale because of this file; apply it to lines you change.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{h,hpp,cpp,c,comp,glsl,vert,frag}]
+indent_size = 4
+max_line_length = 150
+
+[*.py]
+indent_size = 4
+
+[{CMakeLists.txt,*.cmake}]
+indent_size = 4
+
+[*.{json,yml,yaml,toml}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.{bat,cmd,ps1}]
+end_of_line = crlf
+
+[*.{bin,smplmotion,png,jpg,obj}]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+indent_style = unset

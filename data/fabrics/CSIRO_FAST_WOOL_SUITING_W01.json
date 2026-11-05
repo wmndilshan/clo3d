@@ -1,0 +1,152 @@
+{
+  "$schema": "https://clo3d.internal/schemas/fabric_measurement_v1.json",
+  "schema_version": "1.0.0",
+  "specimen_id": "CSIRO_FAST_WOOL_SUITING_W01",
+  "name": "Lightweight Wool Suiting W01 (CSIRO FAST-2/FAST-3)",
+  "fabric_construction": "woven",
+  "weave_knit_type": "plain_weave",
+  "fiber_composition": [
+    {
+      "fiber": "wool",
+      "fraction": 1.0
+    }
+  ],
+  "areal_density": {
+    "value": 225.0,
+    "unit": "g/m2",
+    "method": "FAST_STANDARDIZED",
+    "tolerance": 3.0
+  },
+  "thickness": {
+    "value": 0.38,
+    "unit": "mm",
+    "method": "FAST_1_COMPRESSION"
+  },
+  "environmental_conditions": {
+    "temperature_C": 20.0,
+    "relative_humidity_pct": 65.0,
+    "standard": "ISO_139"
+  },
+  "provenance": {
+    "data_origin": "REAL_PHYSICAL_MEASUREMENT",
+    "laboratory_or_source": "CSIRO Division of Wool Technology",
+    "operator": "Interlaboratory Trial (De Boos & Tester, 1994)",
+    "measurement_date": "1994-03-15T00:00:00Z",
+    "instrument_details": "CSIRO FAST-1 (Compression), FAST-2 (Bending), FAST-3 (Extension)",
+    "license": "Public Academic Research / Standard Reference Data",
+    "usage_restrictions": "Reference suiting fabric dataset for benchmark evaluation",
+    "provenance_audit": "LITERATURE_SUMMARY_VERIFIED_RAW_CURVE_UNVERIFIED",
+    "provenance_verified": false,
+    "audit_status": "UNVERIFIED",
+    "audit_reason": "Literature-derived discrete points from De Boos & Tester (1994); continuous raw curves are reconstructed approximations. Test methods differ from ASTM D5035 continuous tensile testing.",
+    "test_protocol_notes": "CSIRO FAST-2 (41.5 deg incline bending) and FAST-3 (5, 20, 100 gf/cm extension) report discrete points rather than continuous ASTM D5035 raw curves."
+  },
+  "tensile_measurements": [
+    {
+      "direction": "warp",
+      "test_method": "FAST_3_EXTENSION",
+      "gauge_length": {
+        "value": 100.0,
+        "unit": "mm"
+      },
+      "specimen_width": {
+        "value": 50.0,
+        "unit": "mm"
+      },
+      "raw_curve": [
+        {
+          "strain": 0.0,
+          "force_N": 0.0,
+          "line_tension_N_m": 0.0
+        },
+        {
+          "strain": 0.015,
+          "force_N": 0.49,
+          "line_tension_N_m": 9.8
+        },
+        {
+          "strain": 0.035,
+          "force_N": 1.96,
+          "line_tension_N_m": 39.2
+        },
+        {
+          "strain": 0.05,
+          "force_N": 4.9,
+          "line_tension_N_m": 98.0
+        }
+      ],
+      "initial_tangent_modulus_N_m": 650.0,
+      "secant_modulus_5pct_N_m": 1100.0
+    },
+    {
+      "direction": "weft",
+      "test_method": "FAST_3_EXTENSION",
+      "gauge_length": {
+        "value": 100.0,
+        "unit": "mm"
+      },
+      "specimen_width": {
+        "value": 50.0,
+        "unit": "mm"
+      },
+      "raw_curve": [
+        {
+          "strain": 0.0,
+          "force_N": 0.0,
+          "line_tension_N_m": 0.0
+        },
+        {
+          "strain": 0.022,
+          "force_N": 0.49,
+          "line_tension_N_m": 9.8
+        },
+        {
+          "strain": 0.048,
+          "force_N": 1.96,
+          "line_tension_N_m": 39.2
+        },
+        {
+          "strain": 0.065,
+          "force_N": 4.9,
+          "line_tension_N_m": 98.0
+        }
+      ],
+      "initial_tangent_modulus_N_m": 480.0,
+      "secant_modulus_5pct_N_m": 820.0
+    }
+  ],
+  "bending_measurements": [
+    {
+      "direction": "warp",
+      "test_method": "FAST_2_BENDING",
+      "overhang_length": {
+        "value": 37.0,
+        "unit": "mm"
+      },
+      "bending_length": {
+        "value": 18.5,
+        "unit": "mm"
+      },
+      "flexural_rigidity": {
+        "value": 14.0,
+        "unit": "uN*m"
+      }
+    },
+    {
+      "direction": "weft",
+      "test_method": "FAST_2_BENDING",
+      "overhang_length": {
+        "value": 32.4,
+        "unit": "mm"
+      },
+      "bending_length": {
+        "value": 16.2,
+        "unit": "mm"
+      },
+      "flexural_rigidity": {
+        "value": 9.38,
+        "unit": "uN*m"
+      }
+    }
+  ]
+}

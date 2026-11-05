@@ -1,0 +1,201 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PrimaryFabricMeasurementRecord",
+  "description": "Standard schema for primary laboratory physical fabric measurements under ASTM D5035, ASTM D1388, and ISO test standards with strict provenance audit gates.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "specimen_id",
+    "name",
+    "fabric_construction",
+    "areal_density",
+    "thickness",
+    "provenance"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0.0", "1.1.0"]
+    },
+    "specimen_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_\\-]+$"
+    },
+    "name": {
+      "type": "string"
+    },
+    "fabric_construction": {
+      "type": "string",
+      "enum": ["woven", "knit", "nonwoven"]
+    },
+    "weave_knit_type": {
+      "type": "string"
+    },
+    "fiber_composition": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["fiber", "fraction"],
+        "properties": {
+          "fiber": { "type": "string" },
+          "fraction": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+        }
+      }
+    },
+    "areal_density": {
+      "type": "object",
+      "required": ["value", "unit"],
+      "properties": {
+        "value": { "type": "number", "exclusiveMinimum": 0.0 },
+        "unit": { "type": "string", "enum": ["g/m2", "gsm", "kg/m2"] },
+        "method": { "type": "string" },
+        "tolerance": { "type": "number" }
+      }
+    },
+    "thickness": {
+      "type": "object",
+      "required": ["value", "unit"],
+      "properties": {
+        "value": { "type": "number", "exclusiveMinimum": 0.0 },
+        "unit": { "type": "string", "enum": ["mm", "m"] },
+        "method": { "type": "string" }
+      }
+    },
+    "environmental_conditions": {
+      "type": "object",
+      "properties": {
+        "temperature_C": { "type": "number" },
+        "relative_humidity_pct": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+        "standard": { "type": "string" }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["data_origin", "provenance_audit", "provenance_verified", "audit_status"],
+      "properties": {
+        "data_origin": {
+          "type": "string",
+          "enum": [
+            "REAL_PHYSICAL_MEASUREMENT",
+            "SYNTHETIC_SIMULATED",
+            "PUBLISHED_LITERATURE_SUMMARY",
+            "ILLUSTRATIVE_SYNTHETIC_FIXTURE"
+          ]
+        },
+        "laboratory_or_source": { "type": "string" },
+        "laboratory_accreditation": { "type": "string" },
+        "operator": { "type": "string" },
+        "measurement_date": { "type": "string" },
+        "instrument_details": { "type": "string" },
+        "calibration_certificate_ref": { "type": "string" },
+        "test_protocol_version": { "type": "string" },
+        "license": { "type": "string" },
+        "usage_restrictions": { "type": "string" },
+        "provenance_audit": { "type": "string" },
+        "provenance_verified": { "type": "boolean" },
+        "audit_status": { "type": "string", "enum": ["VERIFIED", "UNVERIFIED", "REJECTED"] },
+        "audit_reason": { "type": "string" }
+      }
+    },
+    "tensile_measurements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["direction", "test_method", "raw_curve"],
+        "properties": {
+          "direction": { "type": "string", "enum": ["warp", "weft", "bias_45"] },
+          "test_method": { "type": "string" },
+          "gauge_length": {
+            "type": "object",
+            "required": ["value", "unit"],
+            "properties": {
+              "value": { "type": "number", "exclusiveMinimum": 0.0 },
+              "unit": { "type": "string" }
+            }
+          },
+          "specimen_width": {
+            "type": "object",
+            "required": ["value", "unit"],
+            "properties": {
+              "value": { "type": "number", "exclusiveMinimum": 0.0 },
+              "unit": { "type": "string" }
+            }
+          },
+          "crosshead_speed": {
+            "type": "object",
+            "properties": {
+              "value": { "type": "number" },
+              "unit": { "type": "string" }
+            }
+          },
+          "clamp_type": { "type": "string" },
+          "raw_curve": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["strain", "force_N"],
+              "properties": {
+                "strain": { "type": "number" },
+                "force_N": { "type": "number" },
+                "line_tension_N_m": { "type": "number" }
+              }
+            }
+          },
+          "derived_fitted_curve": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "strain": { "type": "number" },
+                "force_N": { "type": "number" },
+                "line_tension_N_m": { "type": "number" }
+              }
+            }
+          },
+          "initial_tangent_modulus_N_m": { "type": "number" },
+          "secant_modulus_5pct_N_m": { "type": "number" }
+        }
+      }
+    },
+    "bending_measurements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["direction", "test_method", "flexural_rigidity"],
+        "properties": {
+          "direction": { "type": "string", "enum": ["warp", "weft"] },
+          "test_method": { "type": "string" },
+          "specimen_width": {
+            "type": "object",
+            "properties": { "value": { "type": "number" }, "unit": { "type": "string" } }
+          },
+          "specimen_length": {
+            "type": "object",
+            "properties": { "value": { "type": "number" }, "unit": { "type": "string" } }
+          },
+          "incline_angle": {
+            "type": "object",
+            "properties": { "value": { "type": "number" }, "unit": { "type": "string" } }
+          },
+          "raw_overhang_readings_mm": {
+            "type": "array",
+            "items": { "type": "number" }
+          },
+          "overhang_length": {
+            "type": "object",
+            "properties": { "value": { "type": "number" }, "unit": { "type": "string" } }
+          },
+          "bending_length": {
+            "type": "object",
+            "properties": { "value": { "type": "number" }, "unit": { "type": "string" } }
+          },
+          "flexural_rigidity": {
+            "type": "object",
+            "required": ["value", "unit"],
+            "properties": { "value": { "type": "number" }, "unit": { "type": "string" } }
+          }
+        }
+      }
+    }
+  }
+}

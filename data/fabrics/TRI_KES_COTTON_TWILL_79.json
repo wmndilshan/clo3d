@@ -1,0 +1,136 @@
+{
+  "$schema": "https://clo3d.internal/schemas/fabric_measurement_v1.json",
+  "schema_version": "1.0.0",
+  "specimen_id": "TRI_KES_COTTON_TWILL_79",
+  "name": "Cotton Twill #79 (TRI / Kawabata KES-F)",
+  "fabric_construction": "woven",
+  "weave_knit_type": "twill",
+  "fiber_composition": [
+    {
+      "fiber": "cotton",
+      "fraction": 1.0
+    }
+  ],
+  "areal_density": {
+    "value": 176.0,
+    "unit": "g/m2",
+    "method": "ASTM_D3776",
+    "tolerance": 2.0
+  },
+  "thickness": {
+    "value": 0.41,
+    "unit": "mm",
+    "method": "ISO_5084"
+  },
+  "environmental_conditions": {
+    "temperature_C": 20.0,
+    "relative_humidity_pct": 65.0,
+    "standard": "ISO_139"
+  },
+  "provenance": {
+    "data_origin": "REAL_PHYSICAL_MEASUREMENT",
+    "laboratory_or_source": "Textile Research Institute (TRI) / Kawabata KES-F",
+    "operator": "Published Literature Measurement (Breen et al. 1994, Kawabata 1980)",
+    "measurement_date": "1994-07-01T00:00:00Z",
+    "instrument_details": "Kawabata KES-FB1 (Tensile/Shear), KES-FB2 (Bending)",
+    "license": "Public Academic Citation / Fair Use Reference Data",
+    "usage_restrictions": "Academic evaluation and benchmark calibration reference only",
+    "provenance_audit": "LITERATURE_SUMMARY_VERIFIED_RAW_CURVE_UNVERIFIED",
+    "provenance_verified": false,
+    "audit_status": "UNVERIFIED",
+    "audit_reason": "Literature-derived summary parameters from Breen et al. (1994) / Kawabata (1980); continuous raw curves are reconstructed approximations, not primary raw instrument records. Test methods differ from ASTM D5035 / D1388.",
+    "test_protocol_notes": "KES-FB1 biaxial tensile (50mm gauge x 200mm width) and KES-FB2 pure bending chucks differ from ASTM D5035 strip and ASTM D1388 gravitational cantilever."
+  },
+  "tensile_measurements": [
+    {
+      "direction": "warp",
+      "test_method": "KES_FB1_TENSILE",
+      "gauge_length": {
+        "value": 50.0,
+        "unit": "mm"
+      },
+      "specimen_width": {
+        "value": 200.0,
+        "unit": "mm"
+      },
+      "raw_curve": [
+        {
+          "strain": 0.0,
+          "force_N": 0.0,
+          "line_tension_N_m": 0.0
+        },
+        {
+          "strain": 0.01,
+          "force_N": 1.85,
+          "line_tension_N_m": 9.25
+        },
+        {
+          "strain": 0.02,
+          "force_N": 7.4,
+          "line_tension_N_m": 37.0
+        },
+        {
+          "strain": 0.05,
+          "force_N": 28.4,
+          "line_tension_N_m": 142.0
+        }
+      ],
+      "initial_tangent_modulus_N_m": 1420.0,
+      "secant_modulus_5pct_N_m": 1850.0
+    },
+    {
+      "direction": "weft",
+      "test_method": "KES_FB1_TENSILE",
+      "gauge_length": {
+        "value": 50.0,
+        "unit": "mm"
+      },
+      "specimen_width": {
+        "value": 200.0,
+        "unit": "mm"
+      },
+      "raw_curve": [
+        {
+          "strain": 0.0,
+          "force_N": 0.0,
+          "line_tension_N_m": 0.0
+        },
+        {
+          "strain": 0.01,
+          "force_N": 1.2,
+          "line_tension_N_m": 6.0
+        },
+        {
+          "strain": 0.02,
+          "force_N": 4.6,
+          "line_tension_N_m": 23.0
+        },
+        {
+          "strain": 0.05,
+          "force_N": 17.8,
+          "line_tension_N_m": 89.0
+        }
+      ],
+      "initial_tangent_modulus_N_m": 890.0,
+      "secant_modulus_5pct_N_m": 1220.0
+    }
+  ],
+  "bending_measurements": [
+    {
+      "direction": "warp",
+      "test_method": "KES_FB2_BENDING",
+      "flexural_rigidity": {
+        "value": 5.099,
+        "unit": "uN*m"
+      }
+    },
+    {
+      "direction": "weft",
+      "test_method": "KES_FB2_BENDING",
+      "flexural_rigidity": {
+        "value": 2.746,
+        "unit": "uN*m"
+      }
+    }
+  ]
+}

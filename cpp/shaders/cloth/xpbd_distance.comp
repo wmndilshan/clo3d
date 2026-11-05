@@ -1,0 +1,165 @@
+#version 430 core
+// Real GPU XPBD distance-constraint stage with nonlinear decrimping support.
+//
+// In XPBD, constraints are solved via parallel Jacobi-style projection
+// using atomic fixed-point accumulation to avoid race conditions.
+//
+// Wave 5 adds nonlinear strain-dependent tensile compliance:
+//   epsilon = (dist - restLength) / restLength
+//   In compression (epsilon <= 0): fabric is completely slack (no restoring force).
+//   In tension (epsilon > 0): K_sec(epsilon) = T(epsilon) / epsilon
+//   compliance(epsilon) = restLength^2 / (K_sec * tributaryArea)
+//
+// Backward compatibility: when uWarpKnotCount == 0 and uWeftKnotCount == 0,
+// or for linear shear/cross edges, the shader falls back to constant linear compliance.
+
+layout(local_size_x = 256) in;
+
+struct DistanceConstraint {
+    uint p1;
+    uint p2;
+    float restLength;
+    float compliance;
+    uint constraintType; // 0 = warp, 1 = weft, 2 = shear/linear
+    float tributaryArea;
+    float pad0;
+    float pad1;
+};
+
+layout(std430, binding = 0) buffer PositionsBuffer { vec4 positions[]; };
+layout(std430, binding = 3) buffer InvMassBuffer    { float invMass[]; };
+layout(std430, binding = 4) buffer ConstraintsBuffer { DistanceConstraint constraints[]; };
+// Fixed-point (SCALE-multiplied, rounded to int) correction accumulator,
+// 3 components per particle (x,y,z), atomically added to by every
+// constraint touching that particle. Cleared by xpbd_apply_corrections.comp
+// after it applies and re-zeros them each iteration.
+layout(std430, binding = 5) buffer CorrectionAccumBuffer { int correctionAccum[]; };
+layout(std430, binding = 6) buffer CorrectionCountBuffer { uint correctionCount[]; };
+layout(std430, binding = 12) buffer DistanceLambdasBuffer { float distanceLambdas[]; };
+
+uniform float uSubstepDt;
+uniform uint uConstraintCount;
+
+// Nonlinear tensile curves for Warp and Weft (up to 8 knots each: x = strain, y = tension N/m)
+uniform int uWarpKnotCount;
+uniform vec2 uWarpKnots[8];
+
+uniform int uWeftKnotCount;
+uniform vec2 uWeftKnots[8];
+
+// 1e7 (0.1 micron) instead of the previous 1e6: with per-constraint relaxation the corrections are r_j (~1/10) times
+// smaller, and at 1 micron resolution they fell into the rounding dead-band, making bending artificially stiff
+// (cantilever nx=8: tip-drop error +0.152 at 1e6 vs +0.202 at 1e7/1e8 with CPU Gauss-Seidel +0.196).
+// Headroom: int32 / 1e7 = +-214 m per accumulated vertex correction per iteration.
+const float FIXED_POINT_SCALE = 10000000.0;
+// Consistent valence-relaxed Jacobi (uWeightingMode == 2; see audit/phase6_gpu_fix/stage1_math.md).
+// Each constraint j is applied with a PER-CONSTRAINT relaxation r_j to BOTH its multiplier increment
+// and its position corrections, so the invariant  x - x~ = M^-1 J^T lambda  holds exactly after every
+// sweep (a per-vertex 1/n_i factor cannot, which is the multiplier-inconsistency of mode 1).
+// r_j = 1 / max over the constraint's FREE vertices of (number of constraints touching that vertex):
+// sufficient for Jacobi convergence when constraint gradients are unit norm (Gershgorin bound r_j <= 2/max n_i).
+// Modes 0 and 1 keep r_j = 1 exactly (legacy behaviour, unchanged).
+layout(std430, binding = 14) buffer ValenceBuffer { uint valence[]; };
+uniform uint uWeightingMode;
+float relaxFactor(uint vs[4], float ws[4], int n) {
+    if (uWeightingMode != 2u) return 1.0;
+    float mx = 1.0;
+    for (int q = 0; q < n; ++q) if (ws[q] > 0.0) mx = max(mx, float(valence[vs[q]]));
+    return 1.0 / mx;
+}
+
+
+void atomicAddCorrection(uint particle, vec3 delta) {
+    // Clamp before the float->int conversion (out-of-range conversion is undefined); +-2.0e9 quanta = +-200 m at 1e7.
+    ivec3 fixedPoint = ivec3(round(clamp(delta * FIXED_POINT_SCALE, vec3(-2.0e9), vec3(2.0e9))));
+    atomicAdd(correctionAccum[particle * 3 + 0], fixedPoint.x);
+    atomicAdd(correctionAccum[particle * 3 + 1], fixedPoint.y);
+    atomicAdd(correctionAccum[particle * 3 + 2], fixedPoint.z);
+    atomicAdd(correctionCount[particle], 1u);
+}
+
+float evaluateNonlinearCompliance(float eps, vec2 knots[8], int count, float fallbackCompliance, float restLength, float tribArea) {
+    if (count < 2) return fallbackCompliance;
+
+    float T = 0.0;
+    if (eps <= knots[count - 1].x) {
+        for (int k = 0; k < count - 1; ++k) {
+            if (eps >= knots[k].x && eps <= knots[k + 1].x) {
+                float dEps = knots[k + 1].x - knots[k].x;
+                float frac = (dEps > 1e-7) ? (eps - knots[k].x) / dEps : 0.0;
+                T = knots[k].y + frac * (knots[k + 1].y - knots[k].y);
+                break;
+            }
+        }
+    } else {
+        // Extrapolation beyond final knot using terminal slope
+        float dEpsTerm = knots[count - 1].x - knots[count - 2].x;
+        float dTerm = knots[count - 1].y - knots[count - 2].y;
+        float slope = (dEpsTerm > 1e-7) ? (dTerm / dEpsTerm) : 1000.0;
+        T = knots[count - 1].y + slope * (eps - knots[count - 1].x);
+    }
+
+    float Ksec = T / (eps > 1e-7 ? eps : 1e-7);
+    if (Ksec > 0.0 && tribArea > 1e-9 && restLength > 1e-9) {
+        return (restLength * restLength) / (Ksec * tribArea);
+    }
+    return fallbackCompliance;
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uConstraintCount) return;
+
+    DistanceConstraint c = constraints[i];
+    float w1 = invMass[c.p1];
+    float w2 = invMass[c.p2];
+    float wSum = w1 + w2;
+    if (wSum <= 0.0) return;
+
+    vec3 delta = positions[c.p1].xyz - positions[c.p2].xyz;
+    float dist = length(delta);
+    if (dist < 1e-7) return;
+
+    vec3 n = delta / dist;
+    float C = dist - c.restLength;
+    float eps = C / (c.restLength > 1e-7 ? c.restLength : 1.0);
+
+    // Compression handling: in-plane compression causes fabric slack/wrinkling (zero tension)
+    if (c.constraintType == 0u && uWarpKnotCount >= 2) {
+        if (eps <= 0.0) {
+            distanceLambdas[i] = 0.0;
+            return;
+        }
+    } else if (c.constraintType == 1u && uWeftKnotCount >= 2) {
+        if (eps <= 0.0) {
+            distanceLambdas[i] = 0.0;
+            return;
+        }
+    }
+
+    // Evaluate effective compliance
+    float compliance = c.compliance;
+    if (c.constraintType == 0u && uWarpKnotCount >= 2 && eps > 0.0) {
+        compliance = evaluateNonlinearCompliance(eps, uWarpKnots, uWarpKnotCount, c.compliance, c.restLength, c.tributaryArea);
+    } else if (c.constraintType == 1u && uWeftKnotCount >= 2 && eps > 0.0) {
+        compliance = evaluateNonlinearCompliance(eps, uWeftKnots, uWeftKnotCount, c.compliance, c.restLength, c.tributaryArea);
+    }
+
+    float alphaTilde = compliance / (uSubstepDt * uSubstepDt);
+
+    // Multi-iteration XPBD with persistent Lagrange multiplier:
+    // deltaLambda = (-C - alphaTilde * lambda) / (wSum + alphaTilde)
+    // Within each substep, lambda accumulates across solver iterations.
+    float currentLambda = distanceLambdas[i];
+    float deltaLambda = (-C - alphaTilde * currentLambda) / (wSum + alphaTilde);
+    if (isnan(deltaLambda) || isinf(deltaLambda)) return;
+
+    uint vsD[4] = uint[4](c.p1, c.p2, 0u, 0u);
+    float wsD[4] = float[4](w1, w2, 0.0, 0.0);
+    float r = relaxFactor(vsD, wsD, 2);
+    distanceLambdas[i] = currentLambda + r * deltaLambda;
+    vec3 corr = (r * deltaLambda) * n;
+
+    if (w1 > 0.0) atomicAddCorrection(c.p1, w1 * corr);
+    if (w2 > 0.0) atomicAddCorrection(c.p2, -w2 * corr);
+}

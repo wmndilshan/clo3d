@@ -1,0 +1,114 @@
+# Garment fitting and body-driven cloth simulation (sewn pattern garments on an animated avatar).
+add_library(clo3d_fitting INTERFACE)
+target_include_directories(clo3d_fitting INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(clo3d_fitting INTERFACE clo3d_avatar clo3d_garment clo3d_pattern clo3d_physics clo3d_scene)
+
+if(BUILD_TESTING)
+    add_executable(test_garment_fitting tests/test_garment_fitting.cpp)
+    target_link_libraries(test_garment_fitting PRIVATE clo3d_fitting)
+    add_test(NAME test_garment_fitting COMMAND test_garment_fitting)
+endif()
+
+if(BUILD_TESTING)
+    # Cloth physics under every ZD_ECN generator motion (data/motions/zdecn).
+    add_executable(test_zdecn_motion_cloth tests/test_zdecn_motion_cloth.cpp)
+    target_link_libraries(test_zdecn_motion_cloth PRIVATE clo3d_fitting)
+    add_test(NAME test_zdecn_motion_cloth COMMAND test_zdecn_motion_cloth)
+    set_tests_properties(test_zdecn_motion_cloth PROPERTIES TIMEOUT 1200)
+endif()
+
+if(BUILD_TESTING)
+    # Set-in sleeve tee (A-pose fit, overlap-aware collider, SMPL pose correctives) under all ZD_ECN motions,
+    # with the grown-on tee under the same collider as a reported comparison.
+    add_executable(test_setin_tee_motion_cloth tests/test_setin_tee_motion_cloth.cpp)
+    target_link_libraries(test_setin_tee_motion_cloth PRIVATE clo3d_fitting)
+    add_test(NAME test_setin_tee_motion_cloth COMMAND test_setin_tee_motion_cloth)
+    set_tests_properties(test_setin_tee_motion_cloth PROPERTIES TIMEOUT 2400)
+endif()
+
+if(BUILD_TESTING)
+    # Revised (half-circle) skirt under all ZD_ECN motions with pose correctives; old A-line skirt as comparison.
+    add_executable(test_revised_skirt_motion_cloth tests/test_revised_skirt_motion_cloth.cpp)
+    target_link_libraries(test_revised_skirt_motion_cloth PRIVATE clo3d_fitting)
+    add_test(NAME test_revised_skirt_motion_cloth COMMAND test_revised_skirt_motion_cloth)
+    set_tests_properties(test_revised_skirt_motion_cloth PROPERTIES TIMEOUT 3600)
+endif()
+
+if(BUILD_TESTING)
+    # Jeans and denim shorts: pattern geometry, seams, invalid input, bind-pose fit on the SMPL body.
+    add_executable(test_trouser_garments tests/test_trouser_garments.cpp)
+    target_link_libraries(test_trouser_garments PRIVATE clo3d_fitting)
+    add_test(NAME test_trouser_garments COMMAND test_trouser_garments)
+    set_tests_properties(test_trouser_garments PROPERTIES TIMEOUT 600)
+endif()
+
+if(BUILD_TESTING)
+    # Blouse: pattern geometry, button-only front opening, details, A-pose fit on the SMPL body.
+    add_executable(test_blouse_garment tests/test_blouse_garment.cpp)
+    target_link_libraries(test_blouse_garment PRIVATE clo3d_fitting)
+    add_test(NAME test_blouse_garment COMMAND test_blouse_garment)
+    set_tests_properties(test_blouse_garment PROPERTIES TIMEOUT 600)
+endif()
+
+if(BUILD_TESTING)
+    # Validation matrix tool (not a CTest test: ~154 runs): garments x ZD_ECN clips x quality, every frame.
+    add_executable(multi_garment_validation tests/multi_garment_validation.cpp)
+    target_link_libraries(multi_garment_validation PRIVATE clo3d_fitting)
+endif()
+
+if(BUILD_TESTING)
+    # Jeans, shorts and blouse under all ZD_ECN motions (Accurate gated, Interactive reported); one CTest per garment.
+    add_executable(test_new_garment_motion_cloth tests/test_new_garment_motion_cloth.cpp)
+    target_link_libraries(test_new_garment_motion_cloth PRIVATE clo3d_fitting)
+    foreach(garment jeans shorts blouse)
+        add_test(NAME test_${garment}_motion_cloth COMMAND test_new_garment_motion_cloth ${garment})
+        set_tests_properties(test_${garment}_motion_cloth PROPERTIES TIMEOUT 3600)
+    endforeach()
+endif()
+
+if(BUILD_TESTING)
+    # Saree blouse: four construction styles, closures, seam compatibility, A-pose fit.
+    add_executable(test_saree_blouse tests/test_saree_blouse.cpp)
+    target_link_libraries(test_saree_blouse PRIVATE clo3d_fitting)
+    add_test(NAME test_saree_blouse COMMAND test_saree_blouse)
+    set_tests_properties(test_saree_blouse PROPERTIES TIMEOUT 1200)
+endif()
+
+if(BUILD_TESTING)
+    # Saree outfit under motion (Nivi and Kandyan-inspired); saree-specific metrics every frame.
+    add_executable(test_saree_motion_cloth tests/test_saree_motion_cloth.cpp)
+    target_link_libraries(test_saree_motion_cloth PRIVATE clo3d_fitting)
+    foreach(style nivi kandyan)
+        add_test(NAME test_saree_${style}_motion_cloth COMMAND test_saree_motion_cloth ${style})
+        set_tests_properties(test_saree_${style}_motion_cloth PROPERTIES TIMEOUT 5400)
+    endforeach()
+endif()
+
+if(BUILD_TESTING)
+    # Saree outfit construction: fabric topology, drape initialisation, pattern layout, settle, save / reload.
+    add_executable(test_saree_outfit tests/test_saree_outfit.cpp)
+    target_link_libraries(test_saree_outfit PRIVATE clo3d_fitting)
+    add_test(NAME test_saree_outfit COMMAND test_saree_outfit)
+    set_tests_properties(test_saree_outfit PROPERTIES TIMEOUT 1800)
+endif()
+
+if(BUILD_TESTING)
+    # Layered saree outfit: petticoat, tuck attachments, per-garment / per-panel materials, collision matrix, outfit
+    # format v2 + v1 compatibility, background build job (progress, cancellation, failure).
+    add_executable(test_layered_outfit tests/test_layered_outfit.cpp)
+    target_link_libraries(test_layered_outfit PRIVATE clo3d_fitting)
+    add_test(NAME test_layered_outfit COMMAND test_layered_outfit)
+    set_tests_properties(test_layered_outfit PROPERTIES TIMEOUT 2400)
+
+    # Dupatta and shawl from the generalized draping framework: initialisation, settle, Idle / Walk / Spin.
+    add_executable(test_draped_textiles tests/test_draped_textiles.cpp)
+    target_link_libraries(test_draped_textiles PRIVATE clo3d_fitting)
+    add_test(NAME test_draped_textiles COMMAND test_draped_textiles)
+    set_tests_properties(test_draped_textiles PROPERTIES TIMEOUT 3600)
+
+    # Measurement-driven pattern regeneration (synthetic measurement profiles).
+    add_executable(test_body_measurements tests/test_body_measurements.cpp)
+    target_link_libraries(test_body_measurements PRIVATE clo3d_fitting)
+    add_test(NAME test_body_measurements COMMAND test_body_measurements)
+    set_tests_properties(test_body_measurements PROPERTIES TIMEOUT 600)
+endif()

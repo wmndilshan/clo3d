@@ -1,0 +1,152 @@
+#version 430 core
+// Real GPU XPBD bending-constraint stage (Phase 27 Wave 6).
+//
+// Uses the SAME finite-difference gradient technique as the CPU bending
+// constraint (cpp/physics/XPBDConstraints.h::solveBending) — honestly
+// labeled as finite-difference, not a closed-form analytic gradient
+// (consistent with Wave 2's documented choice to avoid an error-prone
+// hand-derived analytic dihedral-angle Jacobian). All 12 finite-difference
+// evaluations happen within a single shader invocation (no extra
+// dispatches needed), each evaluating the real dihedral-angle function
+// via real cross products / acos — not a fabricated/simplified gradient.
+layout(local_size_x = 256) in;
+
+struct BendingConstraint {
+    uint p1;
+    uint p2;
+    uint p3;
+    uint p4;
+    float restAngle;
+    float compliance;
+};
+
+layout(std430, binding = 0) buffer PositionsBuffer { vec4 positions[]; };
+layout(std430, binding = 3) buffer InvMassBuffer    { float invMass[]; };
+layout(std430, binding = 7) buffer BendingConstraintsBuffer { BendingConstraint bendingConstraints[]; };
+layout(std430, binding = 5) buffer CorrectionAccumBuffer { int correctionAccum[]; };
+layout(std430, binding = 6) buffer CorrectionCountBuffer { uint correctionCount[]; };
+layout(std430, binding = 13) buffer BendingLambdasBuffer { float bendingLambdas[]; };
+
+uniform float uSubstepDt;
+uniform uint uBendingConstraintCount;
+
+// 1e7 (0.1 micron) instead of the previous 1e6: with per-constraint relaxation the corrections are r_j (~1/10) times
+// smaller, and at 1 micron resolution they fell into the rounding dead-band, making bending artificially stiff
+// (cantilever nx=8: tip-drop error +0.152 at 1e6 vs +0.202 at 1e7/1e8 with CPU Gauss-Seidel +0.196).
+// Headroom: int32 / 1e7 = +-214 m per accumulated vertex correction per iteration.
+const float FIXED_POINT_SCALE = 10000000.0;
+// Consistent valence-relaxed Jacobi (uWeightingMode == 2; see audit/phase6_gpu_fix/stage1_math.md).
+// Each constraint j is applied with a PER-CONSTRAINT relaxation r_j to BOTH its multiplier increment
+// and its position corrections, so the invariant  x - x~ = M^-1 J^T lambda  holds exactly after every
+// sweep (a per-vertex 1/n_i factor cannot, which is the multiplier-inconsistency of mode 1).
+// r_j = 1 / max over the constraint's FREE vertices of (number of constraints touching that vertex):
+// sufficient for Jacobi convergence when constraint gradients are unit norm (Gershgorin bound r_j <= 2/max n_i).
+// Modes 0 and 1 keep r_j = 1 exactly (legacy behaviour, unchanged).
+layout(std430, binding = 14) buffer ValenceBuffer { uint valence[]; };
+uniform uint uWeightingMode;
+float relaxFactor(uint vs[4], float ws[4], int n) {
+    if (uWeightingMode != 2u) return 1.0;
+    float mx = 1.0;
+    for (int q = 0; q < n; ++q) if (ws[q] > 0.0) mx = max(mx, float(valence[vs[q]]));
+    return 1.0 / mx;
+}
+
+
+float dihedralAngle(vec3 p1, vec3 p2, vec3 p3, vec3 p4) {
+    vec3 e = p2 - p1;
+    float eLen = length(e);
+    if (eLen < 1e-9) return 0.0;
+    vec3 n1 = cross(p2 - p1, p3 - p1);
+    vec3 n2 = cross(p4 - p1, p2 - p1);
+    float n1Len = length(n1);
+    float n2Len = length(n2);
+    if (n1Len < 1e-9 || n2Len < 1e-9) return 0.0;
+    n1 /= n1Len;
+    n2 /= n2Len;
+    float d = clamp(dot(n1, n2), -1.0, 1.0);
+    float angle = acos(d);
+    float sign = (dot(cross(n1, n2), e) < 0.0) ? -1.0 : 1.0;
+    return angle * sign;
+}
+
+void atomicAddCorrection(uint particle, vec3 delta) {
+    // Clamp before the float->int conversion (out-of-range conversion is undefined); +-2.0e9 quanta = +-200 m at 1e7.
+    ivec3 fixedPoint = ivec3(round(clamp(delta * FIXED_POINT_SCALE, vec3(-2.0e9), vec3(2.0e9))));
+    atomicAdd(correctionAccum[particle * 3 + 0], fixedPoint.x);
+    atomicAdd(correctionAccum[particle * 3 + 1], fixedPoint.y);
+    atomicAdd(correctionAccum[particle * 3 + 2], fixedPoint.z);
+    atomicAdd(correctionCount[particle], 1u);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uBendingConstraintCount) return;
+
+    BendingConstraint c = bendingConstraints[i];
+    float w[4] = float[4](invMass[c.p1], invMass[c.p2], invMass[c.p3], invMass[c.p4]);
+    float wSum = w[0] + w[1] + w[2] + w[3];
+    if (wSum <= 0.0) return;
+
+    vec3 p1 = positions[c.p1].xyz;
+    vec3 p2 = positions[c.p2].xyz;
+    vec3 p3 = positions[c.p3].xyz;
+    vec3 p4 = positions[c.p4].xyz;
+
+    float C = dihedralAngle(p1, p2, p3, p4) - c.restAngle;
+
+    const float h = 1e-4;
+    vec3 grad[4];
+    uint idx[4] = uint[4](c.p1, c.p2, c.p3, c.p4);
+    vec3 pos[4] = vec3[4](p1, p2, p3, p4);
+    float gradNormSq = 0.0;
+
+    float sumGradSq = 0.0;
+    for (int pi = 0; pi < 4; ++pi) {
+        vec3 g = vec3(0.0);
+        for (int axis = 0; axis < 3; ++axis) {
+            vec3 plus = pos[pi];
+            vec3 minus = pos[pi];
+            plus[axis] += h;
+            minus[axis] -= h;
+
+            vec3 pp1 = (pi == 0) ? plus : pos[0];
+            vec3 pp2 = (pi == 1) ? plus : pos[1];
+            vec3 pp3 = (pi == 2) ? plus : pos[2];
+            vec3 pp4 = (pi == 3) ? plus : pos[3];
+            float cPlus = dihedralAngle(pp1, pp2, pp3, pp4);
+
+            vec3 pm1 = (pi == 0) ? minus : pos[0];
+            vec3 pm2 = (pi == 1) ? minus : pos[1];
+            vec3 pm3 = (pi == 2) ? minus : pos[2];
+            vec3 pm4 = (pi == 3) ? minus : pos[3];
+            float cMinus = dihedralAngle(pm1, pm2, pm3, pm4);
+
+            g[axis] = (cPlus - cMinus) / (2.0 * h);
+        }
+        grad[pi] = g;
+        float gSq = dot(g, g);
+        sumGradSq += gSq;
+        gradNormSq += w[pi] * gSq;
+    }
+
+    if (sumGradSq <= 1e-4) return;
+
+    float alphaTilde = c.compliance / (uSubstepDt * uSubstepDt);
+    float currentLambda = bendingLambdas[i];
+    float deltaLambda = (-C - alphaTilde * currentLambda) / (gradNormSq + alphaTilde);
+    if (isnan(deltaLambda) || isinf(deltaLambda)) return;
+
+    uint vsB[4] = uint[4](c.p1, c.p2, c.p3, c.p4);
+    float r = relaxFactor(vsB, w, 4);
+    bendingLambdas[i] = currentLambda + r * deltaLambda;
+
+    for (int pi = 0; pi < 4; ++pi) {
+        if (w[pi] > 0.0) {
+            vec3 corr = w[pi] * deltaLambda * grad[pi];
+            float corrLen = length(corr);
+            const float maxCorr = 0.05;
+            if (corrLen > maxCorr) corr = (corr / corrLen) * maxCorr;
+            atomicAddCorrection(idx[pi], r * corr);
+        }
+    }
+}

@@ -1,0 +1,253 @@
+#pragma once
+
+#include <imgui.h>
+#include <glad/glad.h>
+#include "cpp/rendering/RenderPipeline.h"
+#include "cpp/scene/Camera.h"
+#include "SimulationSession.h"
+
+namespace clo3d::ui {
+
+// Viewport display options edited by the AppShell panels.
+struct ViewportOptions {
+    bool showAvatar = true;
+    bool showGarment = true;
+    bool showFloor = true;
+    bool skinShading = true;      // false: avatar drawn with the plain cloth/diffuse model (for comparison)
+    bool wireframe = false;
+    bool normalView = false;      // visualise world-space normals (debug)
+    int lightingPreset = 0;       // ViewportLighting::preset
+    float exposure = 1.0f;
+    Vec3 skinColor{0.80f, 0.60f, 0.49f};      // sRGB
+    Vec3 garmentColor{0.16f, 0.30f, 0.62f};   // sRGB
+    float garmentRoughness = 0.85f;
+    bool showDetails = true;      // render-only stitching / pockets / hardware (not simulated)
+    bool showAttachments = false; // saree tuck / pallu pin markers
+    bool patternInspection = false; // saree laid out flat (construction and pattern inspection)
+    bool showPetticoat = true;    // layer inspection: hide the saree to see the petticoat (and the tuck on it)
+    bool showSaree = true;
+};
+
+struct SceneOverlayBounds {
+    bool valid = false;
+    float originX = 0.0f;
+    float originY = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+    const Camera* camera = nullptr;
+    const ViewportOptions* options = nullptr;
+};
+
+// Owns the OpenGL render pipeline and translates a simulation snapshot into render passes. It does not advance
+// solvers or build ImGui panels.
+class ViewportRenderer {
+public:
+    bool initialize(int width = 1280, int height = 720) {
+        return pipeline_.initialize(width, height);
+    }
+
+    void renderScene(const SimulationSession& session,
+                     const SceneOverlayBounds& overlay,
+                     int framebufferWidth,
+                     int framebufferHeight) {
+        if (!overlay.valid || overlay.width <= 0.0f || overlay.height <= 0.0f) return;
+        const ViewportOptions defaults;
+        const ViewportOptions& opt = overlay.options ? *overlay.options : defaults;
+        const Camera fallbackCamera;
+        const Camera& camera = overlay.camera ? *overlay.camera : fallbackCamera;
+
+        ImGuiIO& io = ImGui::GetIO();
+        const float sx = io.DisplayFramebufferScale.x > 0.0f ? io.DisplayFramebufferScale.x : 1.0f;
+        const float sy = io.DisplayFramebufferScale.y > 0.0f ? io.DisplayFramebufferScale.y : 1.0f;
+        const int x = static_cast<int>(overlay.originX * sx);
+        const int y = static_cast<int>(overlay.originY * sy);
+        const int w = static_cast<int>(overlay.width * sx);
+        const int h = static_cast<int>(overlay.height * sy);
+
+        PipelineStateCache::instance().invalidate();
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(x, framebufferHeight - y - h, w, h);
+        glViewport(x, framebufferHeight - y - h, w, h);
+        glClearColor(kBackground.x, kBackground.y, kBackground.z, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        if (glDepthFunc) glDepthFunc(GL_LESS);
+        if (glDepthMask) glDepthMask(GL_TRUE);
+
+        RenderFrame frame;
+        frame.viewportWidth = w;
+        frame.viewportHeight = h;
+        frame.view = camera.getViewMatrix();
+        frame.projection = camera.getProjectionMatrix(static_cast<float>(w) / static_cast<float>(std::max(h, 1)));
+        frame.cameraPosition = camera.position;
+        frame.viewportLighting = ViewportLighting::preset(opt.lightingPreset);
+        frame.settings.exposure = opt.exposure;
+        if (opt.normalView) frame.shadingOverride = static_cast<int>(SurfaceShadingMode::Normals);
+
+        if (opt.showFloor) {
+            const Vec3 pelvis = session.motion().evaluation().jointPositions[kPelvis];
+            const float lift = std::clamp(pelvis.y - session.character().rig.restJoints[kPelvis].y, -0.5f, 0.5f);
+            pipeline_.drawFloor(frame, Vec2(pelvis.x, pelvis.z), 0.45f + 0.2f * std::abs(lift), kBackground);
+        }
+
+        if (opt.patternInspection && session.hasSaree()) {
+            drawInspection(session, frame);
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_SCISSOR_TEST);
+            glViewport(0, 0, framebufferWidth, framebufferHeight);
+            return;
+        }
+
+        if (opt.showAvatar) {
+            frame.fabricMaterial = FabricRenderMaterial::getPreset(FabricVisualPreset::CUSTOM);
+            frame.fabricMaterial.name = "Avatar skin";
+            frame.fabricMaterial.baseColor = opt.skinColor;
+            frame.fabricMaterial.roughness = 0.52f;
+            frame.fabricMaterial.sheen = 0.0f;
+            frame.fabricMaterial.skinShading = opt.skinShading;
+            frame.fabricMaterial.enableTwoSided = true;
+            const GarmentMesh& body = session.bodyMesh();
+            pipeline_.drawMesh(kBodySlot, frame, body.vertices, body.uvs, body.indices, &body.normals, opt.wireframe);
+        }
+
+        if (opt.showGarment) {
+            // Fabric material from the garment preset (estimated): weave pattern and sheen; colour and roughness
+            // from the UI. The legacy shell keeps the original cotton look.
+            if (session.garmentKind() == GarmentKind::LegacyShell) {
+                frame.fabricMaterial = FabricRenderMaterial::getPreset(FabricVisualPreset::COTTON);
+                frame.fabricMaterial.baseColor = opt.garmentColor;
+                frame.fabricMaterial.roughness = opt.garmentRoughness;
+                frame.fabricMaterial.sheen = 0.35f;
+                frame.fabricMaterial.skinShading = false;
+            } else {
+                frame.fabricMaterial = FabricPresets::renderMaterial(session.fabric(), opt.garmentColor, opt.garmentRoughness);
+            }
+            if (session.gpuPathActive()) {
+                const GarmentMesh& cloth = session.clothRenderMesh();
+                pipeline_.executePassesGPUZeroCopy(frame, session.gpuSolver().getPositionSSBO(),
+                                                   session.gpuSolver().getNormalSSBO(), cloth.indices.size(), cloth.uvs, cloth.indices);
+            } else {
+                const GarmentMesh& cloth = session.clothRenderMesh();
+                if (session.hasSaree() || session.hasAccessory()) {
+                    // Outfit: every layer with its own material (same cloth state): the blouse with its fabric preset
+                    // (colour from the UI), the petticoat with its preset, the saree and the accessory with their
+                    // UV-anchored designs over their own fabric presets (PER_GARMENT_MATERIALS.md).
+                    const OutfitDefinition& od = session.outfit();
+                    RenderFrame blouseFrame = frame;
+                    blouseFrame.fabricMaterial = FabricPresets::renderMaterial(FabricPresets::get(od.blouseFabric), opt.garmentColor, opt.garmentRoughness);
+                    pipeline_.drawMesh(kGarmentSlot, blouseFrame, cloth.vertices, cloth.uvs, session.blouseIndices(), &cloth.normals, opt.wireframe);
+                    if (session.hasPetticoat() && opt.showPetticoat) {
+                        const FabricPreset& pp = FabricPresets::get(od.petticoat.fabric);
+                        RenderFrame pf = frame;
+                        pf.fabricMaterial = FabricPresets::renderMaterial(pp, pp.baseColor, pp.roughness);
+                        pipeline_.drawMesh(kPetticoatSlot, pf, cloth.vertices, cloth.uvs, session.petticoatIndices(), &cloth.normals, opt.wireframe);
+                    }
+                    if (session.hasSaree() && opt.showSaree) {
+                        const FabricPreset& sp = FabricPresets::get(od.fabric);
+                        RenderFrame sareeFrame = frame;
+                        sareeFrame.fabricMaterial = FabricPresets::renderMaterial(sp, opt.garmentColor, sp.roughness);
+                        sareeFrame.fabricMaterial.saree = &session.sareeDesignView();
+                        pipeline_.drawMesh(kSareeSlot, sareeFrame, cloth.vertices, cloth.uvs, session.sareeIndices(), &cloth.normals, opt.wireframe);
+                    }
+                    if (session.hasAccessory()) {
+                        const FabricPreset& ap = FabricPresets::get(DrapedTextileDefinition::of(od.accessory).preset);
+                        RenderFrame af = frame;
+                        af.fabricMaterial = FabricPresets::renderMaterial(ap, ap.baseColor, ap.roughness);
+                        af.fabricMaterial.saree = &session.accessoryDesignView();
+                        pipeline_.drawMesh(kAccessorySlot, af, cloth.vertices, cloth.uvs, session.accessoryIndices(), &cloth.normals, opt.wireframe);
+                    }
+                    if (opt.showAttachments) drawMarkers(session, frame, cloth);
+                } else {
+                    pipeline_.drawMesh(kGarmentSlot, frame, cloth.vertices, cloth.uvs, cloth.indices, &cloth.normals, opt.wireframe);
+                }
+                if (opt.showDetails && !session.details().empty()) drawDetails(session, frame, opt);
+            }
+        }
+
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glViewport(0, 0, framebufferWidth, framebufferHeight);
+    }
+
+    static constexpr Vec3 kBackground{0.075f, 0.085f, 0.105f};
+
+private:
+    // Render-only garment details: thread (preset topstitch colour), seam lines (darkened fabric), hardware
+    // (buttons/rivets), and fabric-coloured belt loops; drawn as separate meshes, never simulated.
+    void drawDetails(const SimulationSession& session, RenderFrame frame, const ViewportOptions& opt) {
+        const GarmentDetails::Meshes& m = session.detailMeshes();
+        const GarmentDetails& d = session.details();
+        const FabricRenderMaterial fabric = frame.fabricMaterial;
+        for (int k = 0; k < 4; ++k) {
+            const GarmentMesh& mesh = m.byMaterial[k];
+            if (mesh.indices.empty()) continue;
+            FabricRenderMaterial mat = FabricRenderMaterial::getPreset(FabricVisualPreset::CUSTOM);
+            mat.skinShading = false;
+            mat.enableTwoSided = true;
+            if (k == 0) { mat.baseColor = session.fabric().threadColor; mat.roughness = 0.6f; mat.sheen = 0.25f; }
+            else if (k == 1) { mat.baseColor = opt.garmentColor * 0.55f; mat.roughness = 0.9f; mat.sheen = 0.0f; }
+            else if (k == 2) { mat.baseColor = d.hardwareColor; mat.roughness = d.hardwareRoughness; mat.sheen = 0.5f; }
+            else { mat = fabric; }
+            frame.fabricMaterial = mat;
+            pipeline_.drawMesh(kDetailSlot + k, frame, mesh.vertices, mesh.uvs, mesh.indices, &mesh.normals, false);
+        }
+    }
+    static constexpr int kDetailSlot = 10;
+    static constexpr int kSareeSlot = 3;
+    static constexpr int kPetticoatSlot = 4;
+    static constexpr int kAccessorySlot = 5;
+    static constexpr int kMarkerSlot = 20;
+    static constexpr int kInspectSlot = 21;
+    static constexpr int kInspectLineSlot = 22;
+
+    void drawMarkers(const SimulationSession& session, RenderFrame frame, const GarmentMesh& cloth) {
+        GarmentDetails::Meshes m;
+        session.outfitBuild().attachmentMarkers.build(cloth.vertices, cloth.normals, m);
+        FabricRenderMaterial mat = FabricRenderMaterial::getPreset(FabricVisualPreset::CUSTOM);
+        mat.baseColor = Vec3(0.1f, 0.85f, 0.35f);
+        mat.roughness = 0.5f;
+        mat.skinShading = false;
+        frame.fabricMaterial = mat;
+        const GarmentMesh& mesh = m.byMaterial[2];
+        if (!mesh.indices.empty()) pipeline_.drawMesh(kMarkerSlot, frame, mesh.vertices, mesh.uvs, mesh.indices, &mesh.normals, false);
+    }
+
+    // Pattern inspection: the continuous saree fabric laid out flat as a wall (u to the right, v up), with the same
+    // design, plus guide lines at the drape phase boundaries (pleats, outer wrap, pallu rise, shoulder) and the
+    // decorative pallu start, and markers on the tuck / pin vertices.
+    void drawInspection(const SimulationSession& session, RenderFrame frame) {
+        const OutfitBuild& ob = session.outfitBuild();
+        const SareeFabricPanel& panel = ob.drape.panel;
+        const float L = panel.length;
+        std::vector<Vec3> pos(panel.flat.vertices.size()), nrm(pos.size(), Vec3(0, 0, 1));
+        for (size_t i = 0; i < pos.size(); ++i) pos[i] = Vec3(panel.flat.vertices[i].x - 0.5f * L, 0.25f + panel.flat.vertices[i].y, 0.0f);
+        FabricRenderMaterial mat = FabricPresets::renderMaterial(session.fabric(), Vec3(0.8f), 0.6f);
+        mat.saree = &session.sareeDesignView();
+        frame.fabricMaterial = mat;
+        pipeline_.drawMesh(kInspectSlot, frame, pos, panel.flat.uvs, panel.flat.indices, &nrm, false);
+        // Guide lines (thin quads slightly in front of the fabric).
+        GarmentMesh lines;
+        auto quad = [&](float u0, float u1, float v0, float v1) {
+            const uint32_t b = static_cast<uint32_t>(lines.vertices.size());
+            for (const Vec3& q : {Vec3(u0 - 0.5f * L, 0.25f + v0, 0.004f), Vec3(u1 - 0.5f * L, 0.25f + v0, 0.004f),
+                                  Vec3(u1 - 0.5f * L, 0.25f + v1, 0.004f), Vec3(u0 - 0.5f * L, 0.25f + v1, 0.004f)}) {
+                lines.vertices.push_back(q); lines.normals.push_back(Vec3(0, 0, 1)); lines.uvs.push_back(Vec2(0.0f));
+            }
+            lines.indices.insert(lines.indices.end(), {b, b + 1, b + 2, b, b + 2, b + 3});
+        };
+        for (float u : ob.drape.phaseStartU) quad(u - 0.006f, u + 0.006f, -0.05f, panel.width + 0.05f);
+        quad(ob.drape.palluStartU - 0.003f, ob.drape.palluStartU + 0.003f, -0.08f, panel.width + 0.08f);
+        for (uint32_t v : ob.drape.tuck) { const Vec3 q = panel.flat.vertices[v]; quad(q.x - 0.01f, q.x + 0.01f, q.y - 0.01f, q.y + 0.01f); }
+        for (uint32_t v : ob.drape.pin) { const Vec3 q = panel.flat.vertices[v]; quad(q.x - 0.008f, q.x + 0.008f, q.y - 0.008f, q.y + 0.008f); }
+        FabricRenderMaterial lm = FabricRenderMaterial::getPreset(FabricVisualPreset::CUSTOM);
+        lm.baseColor = Vec3(0.1f, 0.9f, 0.4f);
+        lm.skinShading = false;
+        frame.fabricMaterial = lm;
+        pipeline_.drawMesh(kInspectLineSlot, frame, lines.vertices, lines.uvs, lines.indices, &lines.normals, false);
+    }
+    static constexpr int kBodySlot = 1;
+    static constexpr int kGarmentSlot = 2;
+    RenderPipeline pipeline_;
+};
+
+} // namespace clo3d::ui

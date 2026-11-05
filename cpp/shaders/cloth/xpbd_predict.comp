@@ -1,0 +1,29 @@
+#version 430 core
+// Real GPU XPBD prediction stage (Phase 27 Wave 6).
+// One invocation per particle. Applies gravity, stores the pre-step
+// position into prevPositions (needed for the final velocity-update
+// stage), and writes a predicted position into positions. Pinned
+// particles (invMass == 0) are left untouched, matching the CPU
+// XPBDClothSolver semantics (cpp/physics/XPBDClothSolver.h).
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) buffer PositionsBuffer     { vec4 positions[]; };
+layout(std430, binding = 1) buffer PrevPositionsBuffer  { vec4 prevPositions[]; };
+layout(std430, binding = 2) buffer VelocitiesBuffer     { vec4 velocities[]; };
+layout(std430, binding = 3) buffer InvMassBuffer        { float invMass[]; };
+
+uniform float uSubstepDt;
+uniform vec3 uGravity;
+uniform uint uParticleCount;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uParticleCount) return;
+
+    prevPositions[i] = positions[i];
+
+    if (invMass[i] <= 0.0) return; // pinned particle
+
+    velocities[i].xyz += uGravity * uSubstepDt;
+    positions[i].xyz += velocities[i].xyz * uSubstepDt;
+}

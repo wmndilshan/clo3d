@@ -1,0 +1,93 @@
+#version 430 core
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// Binding 0: Positions (vec4 per particle)
+layout(std430, binding = 0) buffer PositionBuffer {
+    vec4 uPositions[];
+};
+
+// Binding 9: Triangle Indices (uvec3 per triangle)
+struct GPUTriangle {
+    uint i0;
+    uint i1;
+    uint i2;
+    uint pad;
+};
+
+layout(std430, binding = 9) buffer TriangleBuffer {
+    GPUTriangle uTriangles[];
+};
+
+// Binding 10: Vertex Normals Output (vec4 per particle)
+layout(std430, binding = 10) buffer NormalBuffer {
+    vec4 uNormals[];
+};
+
+// Binding 11: Normal Accumulator (int32 per particle * 3, fixed point 1e6)
+layout(std430, binding = 11) buffer NormalAccumBuffer {
+    int uNormalAccum[];
+};
+
+uniform uint uPass;          // 0 = clear, 1 = accumulate triangles, 2 = normalize vertices
+uniform uint uTriangleCount;
+uniform uint uParticleCount;
+
+const float FIXED_POINT_SCALE = 1000000.0;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+
+    if (uPass == 0) {
+        // Clear accumulator
+        if (id < uParticleCount) {
+            uNormalAccum[id * 3 + 0] = 0;
+            uNormalAccum[id * 3 + 1] = 0;
+            uNormalAccum[id * 3 + 2] = 0;
+        }
+    } else if (uPass == 1) {
+        // Accumulate unnormalized face normals into vertices
+        if (id >= uTriangleCount) return;
+
+        GPUTriangle tri = uTriangles[id];
+        uint i0 = tri.i0;
+        uint i1 = tri.i1;
+        uint i2 = tri.i2;
+
+        vec3 p0 = uPositions[i0].xyz;
+        vec3 p1 = uPositions[i1].xyz;
+        vec3 p2 = uPositions[i2].xyz;
+
+        vec3 e1 = p1 - p0;
+        vec3 e2 = p2 - p0;
+        vec3 fn = cross(e1, e2); // Area-weighted face normal
+
+        int nx = int(round(fn.x * FIXED_POINT_SCALE));
+        int ny = int(round(fn.y * FIXED_POINT_SCALE));
+        int nz = int(round(fn.z * FIXED_POINT_SCALE));
+
+        atomicAdd(uNormalAccum[i0 * 3 + 0], nx);
+        atomicAdd(uNormalAccum[i0 * 3 + 1], ny);
+        atomicAdd(uNormalAccum[i0 * 3 + 2], nz);
+
+        atomicAdd(uNormalAccum[i1 * 3 + 0], nx);
+        atomicAdd(uNormalAccum[i1 * 3 + 1], ny);
+        atomicAdd(uNormalAccum[i1 * 3 + 2], nz);
+
+        atomicAdd(uNormalAccum[i2 * 3 + 0], nx);
+        atomicAdd(uNormalAccum[i2 * 3 + 1], ny);
+        atomicAdd(uNormalAccum[i2 * 3 + 2], nz);
+    } else if (uPass == 2) {
+        // Normalize accumulated normals
+        if (id >= uParticleCount) return;
+
+        float nx = float(uNormalAccum[id * 3 + 0]) / FIXED_POINT_SCALE;
+        float ny = float(uNormalAccum[id * 3 + 1]) / FIXED_POINT_SCALE;
+        float nz = float(uNormalAccum[id * 3 + 2]) / FIXED_POINT_SCALE;
+
+        vec3 rawN = vec3(nx, ny, nz);
+        float len = length(rawN);
+        vec3 normN = (len > 1e-8) ? (rawN / len) : vec3(0.0, 1.0, 0.0);
+
+        uNormals[id] = vec4(normN, 0.0);
+    }
+}

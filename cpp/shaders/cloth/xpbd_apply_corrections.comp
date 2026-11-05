@@ -1,0 +1,58 @@
+#version 430 core
+// Real GPU XPBD correction-application stage (Phase 27 Wave 6).
+// Averages the fixed-point corrections accumulated by xpbd_distance.comp
+// / xpbd_bending.comp (Jacobi averaging: divide by how many constraints
+// touched this particle this pass, not a straight sum, to keep the
+// solve stable under high vertex valence), applies them to positions,
+// and zeroes the accumulators for the next iteration.
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) buffer PositionsBuffer { vec4 positions[]; };
+layout(std430, binding = 3) buffer InvMassBuffer    { float invMass[]; };
+layout(std430, binding = 5) buffer CorrectionAccumBuffer { int correctionAccum[]; };
+layout(std430, binding = 6) buffer CorrectionCountBuffer { uint correctionCount[]; };
+
+uniform uint uParticleCount;
+uniform float uRelaxation;    // Jacobi relaxation factor omega (default 1.0)
+uniform uint uWeightingMode;  // 0 = Direct sum (valance-independent, exact single constraint)
+                              // 1 = Valence averaged (divided by constraintCount) - LEGACY, multiplier-inconsistent
+                              // 2 = Consistent valence-relaxed Jacobi: r_j already applied to multiplier AND correction
+                              //     in the constraint shaders, so the accumulated sum is applied directly (omega ignored)
+
+const float FIXED_POINT_SCALE = 10000000.0;   // must equal xpbd_distance.comp / xpbd_bending.comp (see there)
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uParticleCount) return;
+    if (invMass[i] <= 0.0) {
+        correctionAccum[i * 3 + 0] = 0;
+        correctionAccum[i * 3 + 1] = 0;
+        correctionAccum[i * 3 + 2] = 0;
+        correctionCount[i] = 0u;
+        return;
+    }
+
+    uint count = correctionCount[i];
+    if (count > 0u) {
+        float divisor = FIXED_POINT_SCALE;
+        if (uWeightingMode == 1u) {
+            divisor *= float(count);
+        }
+        vec3 correction = vec3(
+            float(correctionAccum[i * 3 + 0]),
+            float(correctionAccum[i * 3 + 1]),
+            float(correctionAccum[i * 3 + 2])
+        ) / divisor;
+
+        float omega = (uWeightingMode != 2u && uRelaxation > 0.0) ? uRelaxation : 1.0;
+        if (!isnan(correction.x) && !isnan(correction.y) && !isnan(correction.z) &&
+            !isinf(correction.x) && !isinf(correction.y) && !isinf(correction.z)) {
+            positions[i].xyz += correction * omega;
+        }
+    }
+
+    correctionAccum[i * 3 + 0] = 0;
+    correctionAccum[i * 3 + 1] = 0;
+    correctionAccum[i * 3 + 2] = 0;
+    correctionCount[i] = 0u;
+}
