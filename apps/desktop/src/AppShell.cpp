@@ -390,6 +390,10 @@ void AppShell::renderCharacterStudio(SimulationSession& session) {
             renderOutfitTab(session);
             ImGui::EndTabItem();
         }
+        if (footwear_ && ImGui::BeginTabItem("Footwear", nullptr, showFootwearTab_ ? ImGuiTabItemFlags_SetSelected : 0)) {
+            footwearPanel_.render(*footwear_, session.motion(), session.bodyMesh(), camera_, viewOptions_);
+            ImGui::EndTabItem();
+        }
         if (ImGui::BeginTabItem("Rendering")) {
             const char* lights[] = {"Studio key + fill", "Soft overcast", "Back-lit rim"};
             ImGui::Combo("Lighting", &viewOptions_.lightingPreset, lights, IM_ARRAYSIZE(lights));
@@ -1094,9 +1098,17 @@ void AppShell::renderOutfitTab(SimulationSession& session) {
     if (ImGui::CollapsingHeader("Save / load outfit")) {
         static char path[260] = "saree_outfit.json";
         ImGui::InputText("File", path, sizeof(path));
-        if (ImGui::Button("Save", ImVec2(100, 0))) session.saveOutfit(path, outfitMessage_);
+        if (ImGui::Button("Save", ImVec2(100, 0))) {
+            const bool saved = session.saveOutfit(path, outfitMessage_);
+            // The outfit format writes only its own keys, so the footwear is added afterwards.
+            if (saved && footwear_) { std::string footwearMessage; if (!footwear_->embedInOutfit(path, footwearMessage)) outfitMessage_ += "; " + footwearMessage; }
+        }
         ImGui::SameLine();
-        if (ImGui::Button("Load", ImVec2(100, 0)) && !session.fitting()) { session.loadOutfit(path, outfitMessage_); applyFabricLook(session); }
+        if (ImGui::Button("Load", ImVec2(100, 0)) && !session.fitting()) {
+            const bool loaded = session.loadOutfit(path, outfitMessage_);
+            applyFabricLook(session);
+            if (loaded && footwear_) { std::string footwearMessage; if (!footwear_->applyFromOutfit(path, footwearMessage)) outfitMessage_ += "; " + footwearMessage; else if (!footwearMessage.empty()) outfitMessage_ += "; " + footwearMessage; }
+        }
         if (!outfitMessage_.empty()) ImGui::TextWrapped("%s", outfitMessage_.c_str());
     }
 }
