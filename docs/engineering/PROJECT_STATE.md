@@ -1,4 +1,4 @@
-# Project State (2026-11-06)
+# Project State (2026-11-08)
 
 The central technical state of CLO3D Atelier. Engineering rules are in [`AGENTS.md`](../../AGENTS.md); the documentation map is in [`docs/README.md`](../README.md).
 
@@ -6,7 +6,10 @@ The central technical state of CLO3D Atelier. Engineering rules are in [`AGENTS.
 | | Result | Evidence |
 |---|---|---|
 | Last confirmed full suite | **42/42 passed** (2026-11-05, saree milestone), `ctest --test-dir build -E test_backend_client_live_server --timeout 6000 -j 3`, rc = 0, 3390 s | `SAREE_FINAL_IMPLEMENTATION_REPORT.md` |
-| Generalized-draping changes (2026-11-06) | 47 tests registered (5 new); configure rc = 0, build rc = 0; **full CTest run: see §6** | `REPOSITORY_CLEANUP_REPORT.md` §13 |
+| Generalized-draping changes (2026-11-06) | 47 tests registered (5 new). Full run: configure rc = 0, build rc = 0, **CTest rc = 8: 45/46 passed; `test_layered_outfit` failed** (fixed 2026-11-07) | `REPOSITORY_CLEANUP_REPORT.md` §13 |
+| Saree-collision / contact phase (2026-11-07) | 49 tests registered (2 new). Full run: configure rc = 0, build rc = 0, **CTest rc = 8: 47/48 passed; `test_saree_kandyan_motion_cloth` failed** on an unnamed depth exceedance (waiver struct fixed; **rerun passed, rc = 0, 2,850 s**, so 48/48 pass) | `PHASE_FINAL_VALIDATION.md` |
+| School uniform phase (2026-11-07) | 5 new tests. **`test_school_uniform_motion_cloth` fails** on Accurate Jump, Spin, Dance mandiya (tie crossing over its 10% ceiling) and Moonwalk (waist gap 17.76 mm against 15 mm); the other 4 uniform tests pass. The bodice also rolls up to the neck in Dance mandiya, which no gated metric detects (`SCHOOL_UNIFORM_IMPLEMENTATION_REPORT.md`). No full suite run on the final source; the last build relinked only the uniform tests and the desktop. |
+| School uniform motion reliability (2026-11-08) | 56 tests registered (3 new: `test_arm_cloth_intersection`, `test_arm_side_rule`, `test_school_uniform_rollup`). **Full run on the final source, `-E test_backend_client_live_server -j 3`: CTest rc = 8, 54/56 passed, 5,793 s.** Failed: `test_school_uniform_motion_cloth` (9 Accurate clips over the 15 mm depth limit, and Spin's tie crossing over its 10% ceiling) and `test_school_uniform_rollup` (Spin waist rise 131.6 mm over its 100 mm guard). All other tests passed | `SCHOOL_UNIFORM_IMPLEMENTATION_REPORT.md` |
 | Live-server test | `test_backend_client_live_server` is registered `DISABLED` (needs a running backend) | `cpp/network/CMakeLists.txt` |
 
 ## 2. Capabilities
@@ -21,6 +24,7 @@ The central technical state of CLO3D Atelier. Engineering rules are in [`AGENTS.
 - legacy pinned shell;
 - saree blouse (classic, elbow, sleeveless, princess-seam);
 - saree outfit (blouse + petticoat + continuous saree, optional dupatta or shawl).
+- school uniform (white frock, gathered skirt, optional tie; not motion-ready, see §4).
 
 All are sewn from real pattern pieces except the legacy shell, the saree and the accessories (unstitched textiles).
 
@@ -67,9 +71,10 @@ All are sewn from real pattern pieces except the legacy shell, the saree and the
 
 ## 3. Latest validation (Accurate, every frame)
 Source: `GENERALIZED_DRAPING_VALIDATION.md`.
-- **Saree, 16 primary cases (8 motions × 2 drapes):** 5 within every limit, against 3 before.
-- **Exceedances now:** tuck stretch 0 (was 10), blouse seam gap 0 (was 2), saree stretch p95 8, under-blouse 6.
-- **Waivers:** 11, each listed per metric in `cpp/fitting/tests/test_saree_motion_cloth.cpp`.
+- **Saree, 16 primary cases (8 motions × 2 drapes):** **8 within every limit** with 12 constraint iterations (current source at 6 iterations: 4) (`PHASE_FINAL_VALIDATION.md`).
+- **Exceedances now:** saree stretch p95 4, under-blouse 6 (original metric, unchanged), penetration depth 1 (Kandyan Spin 17.8 mm), tuck 0, blouse seam gap 0.
+- **Waivers:** 8, each naming its metric in `cpp/fitting/tests/test_saree_motion_cloth.cpp`.
+- **Under-blouse classification** (reported alongside, never subtracted): genuine crossings 0–1% of the saree, mostly at the skin-pinned pallu band; most counted particles lie outside the blouse surface where the blouse stands off the body (`UNDER_BLOUSE_CLASSIFICATION_ANALYSIS.md`).
 - **Interactive quality (4 substeps):** within every limit in Idle only, for both drapes. Reported, not gated.
 - **Dupatta:** within in Idle, Walk and Spin.
 - **Shawl:** within in Idle and Walk; slides around the arms in Spin.
@@ -79,11 +84,15 @@ Source: `GENERALIZED_DRAPING_VALIDATION.md`.
 **Cloth physics**
 - **Saree self-collision:** implemented but off by default. With 6 Gauss–Seidel iterations it raises stretch and under-blouse counts (`CONTINUOUS_CLOTH_SELF_COLLISION.md`).
 - **Pleat stack:** about 14.3 cm thick after settling, thicker than legacy's 10.6 cm (`PLEAT_AND_PALLU_STABILITY.md`).
-- **Speed spikes:** isolated 74–83 m/s particle peaks in Dance mandiya and Dance turn are unexplained. The fast-particle counts there are the pleat hem swinging.
+- **Speed spikes:** the 56–76 m/s peaks are petticoat and saree particles in body contact at the legs (body projection), not saree jitter (`SAREE_PHYSICS_REMAINING_FAILURES.md`).
+- **Blouse stand-off:** 34% of blouse particles are more than 2 cm off the body (dart suppression is limited to 3 cm per side), which drives the under-blouse proximity count (`BLOUSE_COLLISION_GEOMETRY.md`).
 - **Petticoat load:** the petticoat supports the tuck kinematically and does not carry the saree's weight (`PETTICOAT_AND_SAREE_TUCK.md`).
 - **Under-blouse metric:** counts concentrate where the blouse bridges body concavities. The metric is unchanged (`SAREE_LAYER_COLLISION.md`).
 - **Knife and box pleats:** motion behaviour not validated.
+- **Contact-aware XPBD options** (in-iteration layer contacts, unilateral multipliers, friction, ordering) and **tethers** are implemented but off: measured not to improve the saree (`CONTACT_SOLVER_CONVERGENCE.md`).
 - **One validated body:** synthetic proportions test pattern regeneration only.
+
+- **School uniform:** the bodice roll-up in Dance mandiya came from arm capture in body projection and is fixed by a garment-local arm-side rule (`SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md`). The rule leaves trunk cloth up to about 39 mm inside the sunk arm on 9 clips, which fails the depth limit. Spin still rolls up (131.6 mm, from twist; no fix). Hands pass into the skirt between particles (`SCHOOL_UNIFORM_ARM_SKIRT_COLLISION.md`). The tie flies over the face in Jump.
 
 **Performance and desktop**
 - **Step time:** the saree outfit settles on the main thread (incremental, 30 ms per frame). Accurate steps cost about 370–550 ms per frame for the saree outfits and about 270 ms for legacy.
@@ -99,10 +108,10 @@ Source: `GENERALIZED_DRAPING_VALIDATION.md`.
 4. Isolate the single-particle speed spikes (tuck boundary vs body projection).
 5. Validate knife and box pleats under motion; pin the shawl more robustly.
 6. Move the settle off the main thread.
+7. School uniform: remove the depth cost of the arm-side rule, find the Spin twist mechanism, and add cloth-triangle contact for hands.
 
-## 6. Running / unverified at the time of writing
-When this file was written (2026-11-06), the full CTest run for the generalized-draping changes was still running in `build/`. Its final result is recorded in `REPOSITORY_CLEANUP_REPORT.md` §13 once complete. Until then the 2026-11-06 changes are verified only by:
-- the focused runs listed in `GENERALIZED_DRAPING_VALIDATION.md`;
-- `test_cloth_triangle_collision`, `test_saree_outfit`, `test_draped_textiles`, `test_body_measurements` and `test_layered_outfit` (petticoat, format and materials sections only), each run individually and passed.
-
-`PHASE_FINAL_IMPLEMENTATION_REPORT.md` (the generalized-draping phase report) is not yet written; it depends on that run.
+## 6. Verification state
+- **Full CTest run (2026-11-08, same flags, final school uniform source):** rc = 8, 54/56 passed, 5,793 s. The two school uniform failures are listed in §1.
+- **Full CTest run (2026-11-06, `-E test_backend_client_live_server --timeout 6000 -j 3`):** rc = 8, 45/46 passed, 3,579 s. Only `test_layered_outfit` failed (§4). Both saree motion tests passed with the 2026-11-06 waivers.
+- **After the repository cleanup:** configure and build rc = 0 (no recompilation) and the desktop smoke test passed.
+- **Not yet written:** `PHASE_FINAL_IMPLEMENTATION_REPORT.md`, the generalized-draping phase report.

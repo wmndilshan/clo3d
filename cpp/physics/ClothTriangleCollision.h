@@ -34,14 +34,21 @@
 
 namespace clo3d {
 
-struct ClothLayerPair { uint8_t inner = 0, outer = 1; float thickness = 0.006f; };
+struct ClothLayerPair { uint8_t inner = 0, outer = 1; float thickness = 0.006f; float friction = 0.0f; };
+
+// Contact solve (CONTACT_AWARE_XPBD_ANALYSIS.md). Projection: contacts are position projections (the original
+// behaviour). XPBD: unilateral XPBD constraints C = d - thickness >= 0 with an accumulated multiplier clamped to
+// lambda >= 0 (a push applied in one iteration can be released in a later one when the cloth constraints move the pair
+// apart), optional compliance, and position-based Coulomb friction per contact.
+enum class ContactSolve : int { Projection = 0, XPBD = 1 };
 
 struct ClothCollisionConfig {
     std::vector<ClothLayerPair> layerPairs;   // collision matrix entries (empty: no layer collision)
     std::vector<uint8_t> selfLayers;          // layers with triangle self-collision
     float selfThickness = 0.003f;
     float restExclusion = 0.02f;              // flat-pattern distance below which same-panel elements do not collide
-    float queryRadius = 0.02f;                // layer contact search radius; contacts deeper than 0.75 r are ignored
+    float queryRadius = 0.02f;                // layer contact search radius
+    float layerRecoveryDepth = 0.75f;         // particles up to this x queryRadius behind the inner layer are recovered
     int passes = 1;
     // Self-collision as contact constraints: detected once per substep after prediction (detectSelfContacts) and
     // solved after every constraint iteration (solveSelfContacts), interleaved with stretch / bending. false: one
@@ -49,6 +56,12 @@ struct ClothCollisionConfig {
     bool selfInIterations = false;
     bool edgeEdge = true;                     // edge-edge self contacts (vertex-triangle always)
     bool crossingResponse = true;             // also resolve pairs found crossed within a substep (history side)
+    // Contact-aware mode (all off by default = the original behaviour):
+    ContactSolve contactSolve = ContactSolve::Projection;   // for contacts solved inside the iterations
+    float contactCompliance = 0.0f;           // XPBD contact compliance (m/N); 0 = hard
+    bool layerInIterations = false;           // layer-pair contacts detected per substep, solved in every iteration
+    float selfFriction = 0.0f;                // position-based friction coefficient of self contacts (XPBD mode)
+    bool contactBeforeStretch = false;        // solve the in-iteration contacts before the stretch constraints
     float detectMargin = 0.5f;                // contacts recorded up to thickness x (1 + margin)
     bool enabled() const { return !layerPairs.empty() || !selfLayers.empty(); }
 };
@@ -136,7 +149,7 @@ public:
     }
     void insert(const Vec3& lo, const Vec3& hi, uint32_t id) {
         auto a = cellOf(lo), b = cellOf(hi);
-        for (int k = 0; k < 3; ++k) if (!(b[k] - a[k] <= 32)) { a = cellOf(hi); b = a; break; }
+        clampBox(a, b, hi);
         for (int64_t x = a[0]; x <= b[0]; ++x) for (int64_t y = a[1]; y <= b[1]; ++y) for (int64_t z = a[2]; z <= b[2]; ++z)
             pairs_.push_back({bucket(x, y, z), id});
     }
@@ -151,9 +164,7 @@ public:
     template <class F> void forEachCell(const Vec3& lo, const Vec3& hi, F&& f) const {
         if (start_.empty()) return;
         auto a = cellOf(lo), b = cellOf(hi);
-        // A box spanning more than 32 cells per axis (a particle that jumped, or non-finite input) is reduced to the
-        // cells around its upper corner: bounded cost, never an unbounded loop.
-        for (int k = 0; k < 3; ++k) if (!(b[k] - a[k] <= 32)) { a = cellOf(hi); b = a; break; }
+        clampBox(a, b, hi);
         for (int64_t x = a[0]; x <= b[0]; ++x) for (int64_t y = a[1]; y <= b[1]; ++y) for (int64_t z = a[2]; z <= b[2]; ++z) {
             const uint32_t k = bucket(x, y, z);
             for (uint32_t i = start_[k]; i < start_[k + 1]; ++i) f(items_[i]);
@@ -162,6 +173,18 @@ public:
 private:
     std::array<int64_t, 3> cellOf(const Vec3& p) const {
         return {static_cast<int64_t>(std::floor(p.x / cell_)), static_cast<int64_t>(std::floor(p.y / cell_)), static_cast<int64_t>(std::floor(p.z / cell_))};
+    }
+    // Boxes covering more than 65,536 cells (a particle that jumped, or non-finite input) are reduced to the cell of
+    // their upper corner: bounded cost, never an unbounded loop. Large legitimate elements (up to ~40 cells per axis)
+    // are kept whole.
+    void clampBox(std::array<int64_t, 3>& a, std::array<int64_t, 3>& b, const Vec3& hi) const {
+        double cells = 1.0;
+        for (int k = 0; k < 3; ++k) {
+            const int64_t span = b[k] - a[k];
+            if (!(span >= 0 && span < (1 << 20))) { cells = 1e30; break; }
+            cells *= static_cast<double>(span + 1);
+        }
+        if (cells > 65536.0) { a = cellOf(hi); b = a; }
     }
     uint32_t bucket(int64_t x, int64_t y, int64_t z) const {
         return static_cast<uint32_t>((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) & mask_;
@@ -245,30 +268,75 @@ public:
     }
     size_t exemptPairs() const { return exemptVT_.size() + exemptEE_.size(); }
 
-    // Contact-constraint mode (ClothCollisionConfig::selfInIterations). P: predicted positions, P0: start of substep.
+    // Contact-constraint mode (selfInIterations / layerInIterations). P: predicted positions, P0: start of substep.
+    bool contactsInIterations() const { return ready() && ((cfg_.selfInIterations && !cfg_.selfLayers.empty()) || (cfg_.layerInIterations && !cfg_.layerPairs.empty())); }
     ClothCollisionStats detectSelfContacts(std::vector<Vec3>& P, std::vector<Vec3>& P0, const std::vector<float>& w) {
         ClothCollisionStats st;
         contacts_.clear();
-        if (!ready() || cfg_.selfLayers.empty()) return st;
+        if (!contactsInIterations()) return st;
         const auto t0 = std::chrono::steady_clock::now();
         recording_ = true;
-        for (uint8_t l : cfg_.selfLayers) selfPass(l, P, P0, w, st);
+        if (cfg_.selfInIterations) for (uint8_t l : cfg_.selfLayers) selfPass(l, P, P0, w, st);
+        if (cfg_.layerInIterations) for (const ClothLayerPair& lp : cfg_.layerPairs) detectLayerContacts(lp, P, P0, w, st);
         recording_ = false;
         st.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         return st;
     }
-    void solveSelfContacts(std::vector<Vec3>& P, const std::vector<float>& w) {
-        const float th = cfg_.selfThickness;
+    // One solve over the recorded contacts (called after - or before - every constraint iteration). h: substep;
+    // P0: start-of-substep positions (friction).
+    void solveSelfContacts(std::vector<Vec3>& P, const std::vector<float>& w, const std::vector<Vec3>* P0 = nullptr, float h = 0.0f) {
+        const bool xpbd = cfg_.contactSolve == ContactSolve::XPBD;
+        const float alpha = xpbd && h > 0.0f ? cfg_.contactCompliance / (h * h) : 0.0f;
+        for (Contact& c : contacts_) {
+            float d = 0.0f;
+            for (int k = 0; k < 4; ++k) d += c.coef[k] * glm::dot(P[c.id[k]], c.dir);
+            float wsum = 0.0f, peak = 0.0f;
+            std::array<float, 4> wk;
+            for (int k = 0; k < 4; ++k) {
+                wk[k] = c.oneWay && k > 0 ? 0.0f : w[c.id[k]];
+                wsum += c.coef[k] * c.coef[k] * wk[k];
+                peak = std::max(peak, std::abs(c.coef[k]) * wk[k]);
+            }
+            if (wsum <= 1e-12f) continue;
+            float dlambda;
+            if (!xpbd) {
+                if (d >= c.th) continue;
+                dlambda = (c.th - d) / wsum;
+                if (peak * dlambda > c.th - d) dlambda = (c.th - d) / peak;
+            } else {
+                // Unilateral XPBD: C = d - th >= 0; accumulated lambda >= 0 (push only, releasable).
+                const float C = d - c.th;
+                if (C >= 0.0f && c.lambda <= 0.0f) continue;
+                float dl = (-C - alpha * c.lambda) / (wsum + alpha);
+                if (c.lambda + dl < 0.0f) dl = -c.lambda;
+                const float maxStep = std::max(c.th, std::abs(C));   // displacement cap (see separate())
+                if (peak * std::abs(dl) > maxStep) dl *= maxStep / (peak * std::abs(dl));
+                c.lambda += dl;
+                dlambda = dl;
+            }
+            for (int k = 0; k < 4; ++k) if (wk[k] > 0.0f) P[c.id[k]] += c.dir * (dlambda * c.coef[k] * wk[k]);
+            // Position-based friction (XPBD mode): remove the relative tangential displacement over the substep, up to
+            // mu x the accumulated normal correction.
+            if (xpbd && P0 && c.friction > 0.0f && c.lambda > 0.0f) {
+                Vec3 rel(0.0f);
+                for (int k = 0; k < 4; ++k) rel += c.coef[k] * (P[c.id[k]] - (*P0)[c.id[k]]);
+                Vec3 tan = rel - c.dir * glm::dot(rel, c.dir);
+                const float tl = glm::length(tan);
+                if (tl < 1e-9f) continue;
+                const float normalMove = c.lambda * wsum;
+                const float remove = std::min(tl, c.friction * normalMove);
+                const Vec3 corr = tan * (remove / tl);
+                for (int k = 0; k < 4; ++k) if (wk[k] > 0.0f) P[c.id[k]] -= corr * (c.coef[k] * wk[k] / wsum);
+            }
+        }
+    }
+    // Contact residual over the recorded contacts: max and sum of penetration below thickness (diagnostics).
+    void contactResidual(const std::vector<Vec3>& P, float& maxPen, double& sumPen, size_t& active) const {
+        maxPen = 0.0f; sumPen = 0.0; active = 0;
         for (const Contact& c : contacts_) {
             float d = 0.0f;
             for (int k = 0; k < 4; ++k) d += c.coef[k] * glm::dot(P[c.id[k]], c.dir);
-            if (d >= th) continue;
-            float wsum = 0.0f, peak = 0.0f;
-            for (int k = 0; k < 4; ++k) { wsum += c.coef[k] * c.coef[k] * w[c.id[k]]; peak = std::max(peak, std::abs(c.coef[k]) * w[c.id[k]]); }
-            if (wsum <= 1e-12f) continue;
-            float lambda = (th - d) / wsum;
-            if (peak * lambda > th - d) lambda = (th - d) / peak;
-            for (int k = 0; k < 4; ++k) P[c.id[k]] += c.dir * (lambda * c.coef[k] * w[c.id[k]]);
+            if (d < c.th) { ++active; maxPen = std::max(maxPen, c.th - d); sumPen += c.th - d; }
         }
     }
     size_t contactCount() const { return contacts_.size(); }
@@ -281,7 +349,7 @@ public:
         if (!ready() || h <= 0.0f) return st;
         const auto t0 = std::chrono::steady_clock::now();
         for (int pass = 0; pass < std::max(1, cfg_.passes); ++pass) {
-            for (const ClothLayerPair& lp : cfg_.layerPairs) layerPass(lp, P, P0, w, h, st);
+            for (const ClothLayerPair& lp : cfg_.layerPairs) layerPass(lp, P, P0, w, h, st, cfg_.layerInIterations);
             if (!cfg_.selfInIterations) for (uint8_t l : cfg_.selfLayers) selfPass(l, P, P0, w, st);
         }
         st.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -311,8 +379,58 @@ private:
         }
     }
 
+    // Layer contact candidates of outer particle i against the inner layer (hash built by buildLayerHash): closest
+    // interior face / edge / vertex point within the query radius with its smooth normal and signed distance.
+    void buildLayerHash(const ClothLayerPair& lp, const std::vector<Vec3>& P) {
+        const float r = cfg_.queryRadius;
+        computeNormals(lp.inner, P);
+        hash_.begin(std::max(0.03f, 1.5f * r), layerTris_[lp.inner].size() * 8);
+        for (uint32_t t : layerTris_[lp.inner]) {
+            const Tri& tr = tris_[t];
+            hash_.insert(glm::min(glm::min(P[tr[0]], P[tr[1]]), P[tr[2]]) - Vec3(r), glm::max(glm::max(P[tr[0]], P[tr[1]]), P[tr[2]]) + Vec3(r), t);
+        }
+        hash_.finish();
+        stamp_.assign(tris_.size(), UINT32_MAX);
+    }
+    void detectLayerContacts(const ClothLayerPair& lp, std::vector<Vec3>& P, std::vector<Vec3>& P0, const std::vector<float>& w, ClothCollisionStats& st) {
+        if (lp.inner >= layerTris_.size() || lp.outer >= layerVerts_.size()) return;
+        const float r = cfg_.queryRadius, th = lp.thickness, reach = th * (1.0f + cfg_.detectMargin);
+        buildLayerHash(lp, P);
+        for (uint32_t i : layerVerts_[lp.outer]) {
+            if (w[i] <= 0.0f || (i < layerExempt_.size() && layerExempt_[i])) continue;
+            cand_.clear();
+            hash_.forEachCell(glm::min(P0[i], P[i]), glm::max(P0[i], P[i]), [&](uint32_t t) { if (stamp_[t] != i) { stamp_[t] = i; cand_.push_back(t); } });
+            float best = r;
+            int bestT = -1;
+            Vec3 bestBary(0.0f), bestN(0.0f);
+            for (uint32_t t : cand_) {
+                const Tri& tr = tris_[t];
+                const clothcollision::TriPoint cp = clothcollision::closestOnTriangle(P[i], P[tr[0]], P[tr[1]], P[tr[2]]);
+                const float dist = glm::length(P[i] - cp.q);
+                if (dist >= best) continue;
+                if (cp.region >= 1 && cp.region <= 3) {
+                    const int k = cp.region - 1;
+                    if (isBoundaryEdge(tr[k == 0 ? 0 : (k == 1 ? 1 : 2)], tr[k == 0 ? 1 : (k == 1 ? 2 : 0)])) continue;
+                } else if (cp.region >= 4 && boundaryVertex_[tr[cp.region - 4]]) continue;
+                Vec3 n = cp.bary.x * vertexNormal_[tr[0]] + cp.bary.y * vertexNormal_[tr[1]] + cp.bary.z * vertexNormal_[tr[2]];
+                const float nl = glm::length(n);
+                if (nl < 1e-12f) continue;
+                n /= nl;
+                const float d = glm::dot(P[i] - cp.q, n);
+                if (d >= reach || d < -cfg_.layerRecoveryDepth * r) continue;
+                best = dist; bestT = static_cast<int>(t); bestBary = cp.bary; bestN = n;
+            }
+            if (bestT < 0) continue;
+            const Tri& tr = tris_[bestT];
+            contacts_.push_back({{i, tr[0], tr[1], tr[2]}, {1.0f, -bestBary.x, -bestBary.y, -bestBary.z}, bestN, th, 0.0f, lp.friction, true});
+            ++st.layerContacts;
+        }
+    }
+
+    // crossingOnly: the layer contacts are solved in the iterations; the post-iteration pass keeps the continuous
+    // crossing test and recovers only particles deeper than the thickness (no projection of resting contacts).
     void layerPass(const ClothLayerPair& lp, std::vector<Vec3>& P, std::vector<Vec3>& P0, const std::vector<float>& w, float h,
-                   ClothCollisionStats& st) {
+                   ClothCollisionStats& st, bool crossingOnly = false) {
         if (lp.inner >= layerTris_.size() || lp.outer >= layerVerts_.size()) return;
         const float r = cfg_.queryRadius, th = lp.thickness;
         computeNormals(lp.inner, P);
@@ -349,7 +467,7 @@ private:
                 if (nl < 1e-12f) continue;
                 n /= nl;
                 const float d = glm::dot(p - cp.q, n);
-                if (d >= th || d < -0.75f * r) continue;
+                if (d >= (crossingOnly ? -th : th) || d < -cfg_.layerRecoveryDepth * r) continue;
                 best = dist; bestTarget = cp.q + n * th; bestN = n; found = true;
             }
             if (!found) {
@@ -502,7 +620,7 @@ private:
                 const uint64_t key = (static_cast<uint64_t>(i) << 32) | t;
                 if (detecting_) { exemptVT_.insert(key); continue; }
                 if (!exemptVT_.empty() && exemptVT_.count(key)) continue;
-                if (recording_) { contacts_.push_back({{i, tr[0], tr[1], tr[2]}, {1.0f, -cp.bary.x, -cp.bary.y, -cp.bary.z}, dir}); ++st.vertexTriangle; continue; }
+                if (recording_) { contacts_.push_back({{i, tr[0], tr[1], tr[2]}, {1.0f, -cp.bary.x, -cp.bary.y, -cp.bary.z}, dir, cfg_.selfThickness, 0.0f, cfg_.selfFriction, false}); ++st.vertexTriangle; continue; }
                 separate<4>({i, tr[0], tr[1], tr[2]}, {1.0f, -cp.bary.x, -cp.bary.y, -cp.bary.z}, dir, th - d, P, P0, w);
                 ++st.vertexTriangle;
             }
@@ -565,7 +683,7 @@ private:
                 const uint64_t key = (static_cast<uint64_t>(k) << 32) | m;
                 if (detecting_) { exemptEE_.insert(key); continue; }
                 if (!exemptEE_.empty() && exemptEE_.count(key)) continue;
-                if (recording_) { contacts_.push_back({{e[0], e[1], f[0], f[1]}, {1.0f - s, s, -(1.0f - t), -t}, dir}); ++st.edgeEdge; continue; }
+                if (recording_) { contacts_.push_back({{e[0], e[1], f[0], f[1]}, {1.0f - s, s, -(1.0f - t), -t}, dir, cfg_.selfThickness, 0.0f, cfg_.selfFriction, false}); ++st.edgeEdge; continue; }
                 separate<4>({e[0], e[1], f[0], f[1]}, {1.0f - s, s, -(1.0f - t), -t}, dir, th - d, P, P0, w);
                 ++st.edgeEdge;
             }
@@ -583,7 +701,7 @@ private:
     std::vector<uint8_t> boundaryVertex_, layerExempt_;
     std::unordered_set<uint64_t> exemptVT_, exemptEE_;
     bool detecting_ = false, recording_ = false;
-    struct Contact { std::array<uint32_t, 4> id; std::array<float, 4> coef; Vec3 dir; };
+    struct Contact { std::array<uint32_t, 4> id; std::array<float, 4> coef; Vec3 dir; float th; float lambda; float friction; bool oneWay; };
     std::vector<Contact> contacts_;
     std::vector<Vec3> vertexNormal_;
     std::vector<uint32_t> stamp_, cand_;

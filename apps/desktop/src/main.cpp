@@ -6,6 +6,8 @@
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_opengl3.h>
 #include <iostream>
+#include <algorithm>
+#include <sstream>
 #include <vector>
 #include <string>
 #include <cmath>
@@ -27,26 +29,32 @@ namespace {
 //   --smoke-frames N     exit after N frames (counted after fitting when --wait-fit is given)
 //   --wait-fit           do not count frames until the garment fit has finished
 //   --screenshot FILE    write the final frame as PNG
+//   --capture-frames a,b,c  also write these frames of the same run, as FILE with _fN added to its stem
 //   --view3d             full 3D viewport instead of split 2D/3D
+//   --collapse-studio    start with the Character & Garment Studio window collapsed (unobstructed captures)
 //   --garment setin|tee|skirt|aline|shell|jeans|shorts|blouse|saree_blouse|saree|kandyan (default: setin; skirt = revised half-circle, aline = old reference), --clip NAME, --simulate, --bvh FILE, --camera front|back|left|right|persp
 //   --wireframe, --normals, --no-garment, --no-skin, --lighting N, --frame Y DIST (close-up: target height, distance)
 //   --outfit FILE (saree outfit JSON), --saree-pattern 0-4, --blouse-style 0-3, --inspect (flat pattern), --attachments
 //   --garment dupatta|shawl (saree blouse + accessory), --accessory dupatta|shawl (with the saree), --legacy-outfit,
 //   --no-petticoat, --hide-saree (petticoat layer inspection), --sync-outfit (build on the main thread)
+//   --garment school_uniform | school_uniform_notie, --no-fold-shading
 struct LaunchOptions {
     int smokeFrames = -1;
     bool waitFit = false;
     std::string screenshot;
+    std::vector<int> captureFrames;
     bool view3d = false;
     std::string garment, clip, bvh, camera;
     bool simulate = false, accurate = false, wireframe = false, normals = false, noGarment = false, noSkin = false;
     int lighting = 0;
+    bool openPlacket = false;   // school uniform: front seam sewn only at the buttons
+    bool noArmSide = false;     // school uniform: SchoolUniformConfig::armSideRule = false (baseline comparison)
     float frameY = -1.0f, frameDistance = -1.0f;   // --frame Y DIST: close-up framing after the camera preset
     std::string outfit;                            // --outfit FILE: saree outfit definition (JSON)
     int sareePattern = -1, blouseStyle = -1;       // --saree-pattern N, --blouse-style N
     bool inspect = false, attachments = false;     // --inspect (flat saree pattern), --attachments
     std::string accessory;
-    bool legacyOutfit = false, noPetticoat = false, hideSaree = false, syncOutfit = false, outfitTab = false;
+    bool legacyOutfit = false, noPetticoat = false, hideSaree = false, syncOutfit = false, outfitTab = false, collisionDiagnostics = false, noFoldShading = false, collapseStudio = false;
 };
 
 LaunchOptions parseLaunchOptions(int argc, char** argv) {
@@ -57,6 +65,7 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
         if (a == "--smoke-frames") o.smokeFrames = std::atoi(next().c_str());
         else if (a == "--wait-fit") o.waitFit = true;
         else if (a == "--screenshot") o.screenshot = next();
+        else if (a == "--capture-frames") { std::stringstream ss(next()); std::string t; while (std::getline(ss, t, ',')) o.captureFrames.push_back(std::stoi(t)); }
         else if (a == "--view3d") o.view3d = true;
         else if (a == "--garment") o.garment = next();
         else if (a == "--clip") o.clip = next();
@@ -73,6 +82,8 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
         else if (a == "--outfit") o.outfit = next();
         else if (a == "--saree-pattern") o.sareePattern = std::atoi(next().c_str());
         else if (a == "--blouse-style") o.blouseStyle = std::atoi(next().c_str());
+        else if (a == "--open-placket") o.openPlacket = true;
+        else if (a == "--no-arm-side") o.noArmSide = true;
         else if (a == "--inspect") o.inspect = true;
         else if (a == "--attachments") o.attachments = true;
         else if (a == "--accessory") o.accessory = next();
@@ -81,6 +92,9 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
         else if (a == "--hide-saree") o.hideSaree = true;
         else if (a == "--sync-outfit") o.syncOutfit = true;
         else if (a == "--outfit-tab") o.outfitTab = true;
+        else if (a == "--collision-diagnostics") o.collisionDiagnostics = true;
+        else if (a == "--no-fold-shading") o.noFoldShading = true;
+        else if (a == "--collapse-studio") o.collapseStudio = true;
     }
     return o;
 }
@@ -156,6 +170,7 @@ int main(int argc, char** argv) {
 
     // ── Launch options (automation / smoke testing) ─────────────────────────
     if (launch.view3d) appShell.setViewportMode3D();
+    if (launch.collapseStudio) appShell.setStudioCollapsedAtStart(true);
     if (launch.garment == "skirt") simulation.selectGarment(clo3d::GarmentKind::RevisedSkirt, true);
     else if (launch.garment == "aline") simulation.selectGarment(clo3d::GarmentKind::Skirt, true);
     else if (launch.garment == "shell") simulation.selectGarment(clo3d::GarmentKind::LegacyShell, true);
@@ -163,6 +178,12 @@ int main(int argc, char** argv) {
     else if (launch.garment == "jeans") simulation.selectGarment(clo3d::GarmentKind::Jeans, true);
     else if (launch.garment == "shorts") simulation.selectGarment(clo3d::GarmentKind::DenimShorts, true);
     else if (launch.garment == "blouse") simulation.selectGarment(clo3d::GarmentKind::Blouse, true);
+    else if (launch.garment == "school_uniform" || launch.garment == "school_uniform_notie") {
+        simulation.uniformConfig().tie = launch.garment == "school_uniform";
+        simulation.uniformConfig().closedPlacket = !launch.openPlacket;
+        simulation.uniformConfig().armSideRule = !launch.noArmSide;
+        simulation.selectGarment(clo3d::GarmentKind::SchoolUniform, true);
+    }
     if (!launch.outfit.empty()) {
         std::string msg;
         clo3d::OutfitDefinition d;
@@ -196,8 +217,10 @@ int main(int argc, char** argv) {
         simulation.motion().setClipIndex(index);
     }
     if (!launch.clip.empty()) {
+        bool clipFound = false;
         for (size_t i = 0; i < simulation.motion().clipCount(); ++i)
-            if (simulation.motion().clipName(i) == launch.clip) simulation.motion().setClipIndex(static_cast<int>(i));
+            if (simulation.motion().clipName(i) == launch.clip) { simulation.motion().setClipIndex(static_cast<int>(i)); clipFound = true; }
+        if (!clipFound) { std::cerr << "unknown clip: " << launch.clip << " (ZD_ECN clips are named \"ZD-ECN <action>\")\n"; return 2; }
     }
     auto& viewOptions = appShell.viewportOptions();
     viewOptions.wireframe = launch.wireframe;
@@ -209,6 +232,9 @@ int main(int argc, char** argv) {
     viewOptions.showAttachments = launch.attachments;
     viewOptions.showSaree = !launch.hideSaree;
     appShell.showOutfitTab(launch.outfitTab);
+    viewOptions.collisionDiagnostics = launch.collisionDiagnostics;
+    viewOptions.foldShading = !launch.noFoldShading;
+    simulation.collisionDiagnostics() = launch.collisionDiagnostics;
     simulation.setAccurateCloth(launch.accurate);
     if (launch.camera == "front") appShell.camera().applyPreset(clo3d::Camera::Preset::Front);
     else if (launch.camera == "back") appShell.camera().applyPreset(clo3d::Camera::Preset::Back);
@@ -257,7 +283,22 @@ int main(int argc, char** argv) {
         viewportRenderer.renderScene(simulation, appShell.sceneOverlayBounds(), w, h);
 
         if (launch.smokeFrames >= 0 && !(launch.waitFit && (simulation.fitting() || simulation.outfitJob().busy()))) {
-            if (++smokeFrame >= launch.smokeFrames) {
+            ++smokeFrame;
+            if (!launch.screenshot.empty() && std::find(launch.captureFrames.begin(), launch.captureFrames.end(), smokeFrame) != launch.captureFrames.end()) {
+                std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 3);
+                glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+                std::vector<uint8_t> flipped(pixels.size());
+                for (int row = 0; row < h; ++row)
+                    std::memcpy(&flipped[static_cast<size_t>(row) * w * 3], &pixels[static_cast<size_t>(h - 1 - row) * w * 3], static_cast<size_t>(w) * 3);
+                const size_t dot = launch.screenshot.rfind('.');
+                const std::string file = launch.screenshot.substr(0, dot) + "_f" + std::to_string(smokeFrame) + (dot == std::string::npos ? "" : launch.screenshot.substr(dot));
+                if (!clo3d::ui::writePngRgb(file, w, h, flipped)) std::cerr << "screenshot write failed\n";
+                std::cout << "CAPTURE file=" << file << " frame=" << smokeFrame << " clip=\"" << simulation.motion().clipName(simulation.motion().clipIndex())
+                          << "\" t=" << simulation.motion().timeSeconds() << " accurate=" << launch.accurate << " placket=" << simulation.uniformConfigView().closedPlacket
+                          << " arm_side=" << simulation.uniformConfigView().armSideRule << " camera=" << launch.camera << "\n";
+            }
+            if (smokeFrame >= launch.smokeFrames) {
                 if (!launch.screenshot.empty()) {
                     std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 3);
                     glPixelStorei(GL_PACK_ALIGNMENT, 1);

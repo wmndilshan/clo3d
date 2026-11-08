@@ -161,6 +161,10 @@ public:
         shader.setUniform1f("u_WeaveStrength", mat.weaveStrength);
         shader.setUniform1i("u_WeaveType", mat.weaveType);
         shader.setUniform1i("u_SareeMode", mat.saree ? 1 : 0);
+        shader.setUniform1i("u_ClothPattern", mat.clothPattern);
+        shader.setUniform3f("u_ClothPatternColor", mat.clothPatternColor.x, mat.clothPatternColor.y, mat.clothPatternColor.z);
+        shader.setUniform3f("u_ClothPatternParams", mat.clothPatternParams.x, mat.clothPatternParams.y, mat.clothPatternParams.z);
+        shader.setUniform1f("u_FoldShading", mat.foldShading);
         if (mat.saree) {
             const SareeDesign& d = *mat.saree;
             shader.setUniform1i("u_SareeFamily", static_cast<int>(d.family));

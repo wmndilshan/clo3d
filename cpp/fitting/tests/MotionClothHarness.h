@@ -8,6 +8,7 @@
 #include "fitting/AvatarGarments.h"
 #include "fitting/BodyColliderSetup.h"
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,8 @@ struct RunOptions {
     int fitPoseClip = -1;          // -1: garment fitted in the bind (T-)pose; else the clip index held during fitting
     int substeps = 8;
     bool poseCorrectives = true;   // SMPL pose blend shapes (false reproduces the pre-corrective plain-LBS body)
+    // Optional garment-specific per-frame measurement, called after every step (empty: no effect on the run).
+    std::function<void(const GarmentSimulation&, const DeformableBodyCollider&, const MotionController&, float)> onFrame;
 };
 
 inline std::vector<NamedClip> loadZdecnClips(const CharacterAsset& body) {
@@ -144,6 +147,7 @@ inline MotionClothResult run(const CharacterAsset& body, const GarmentSimulation
         r.worstShoulderPenetrating = std::max(r.worstShoulderPenetrating, shoulder);
         r.worstShoulderDepth = std::max(r.worstShoulderDepth, shoulderDepth);
         r.frames = f + 1;
+        if (opt.onFrame) opt.onFrame(sim, collider, motion, t);
     }
     r.finalPositions = sim.solver().positions;
     r.stepMs = ms / std::max(frames, 1);

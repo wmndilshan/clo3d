@@ -13,7 +13,7 @@
 
 namespace clo3d {
 
-enum class GarmentKind { FittedTee, Skirt, LegacyShell, SetInSleeveTee, RevisedSkirt, Jeans, DenimShorts, Blouse, SareeBlouse, SareeOutfit };
+enum class GarmentKind { FittedTee, Skirt, LegacyShell, SetInSleeveTee, RevisedSkirt, Jeans, DenimShorts, Blouse, SareeBlouse, SareeOutfit, SchoolUniform };
 
 inline const char* garmentKindName(GarmentKind k) {
     switch (k) {
@@ -27,6 +27,7 @@ inline const char* garmentKindName(GarmentKind k) {
         case GarmentKind::Blouse: return "Blouse (5 panels, set-in sleeves, buttoned front, A-pose fit)";
         case GarmentKind::SareeBlouse: return "Saree blouse (configurable style, A-pose fit)";
         case GarmentKind::SareeOutfit: return "Saree outfit (saree blouse + draped saree)";
+        case GarmentKind::SchoolUniform: return "Sri Lankan-style school uniform (white frock + tie)";
     }
     return "?";
 }

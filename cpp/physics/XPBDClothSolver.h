@@ -49,6 +49,7 @@ public:
     std::vector<XPBDBendingConstraintData> bendingConstraints;
     std::vector<XPBDSewingConstraintData> sewingConstraints;
     std::vector<XPBDAttachmentConstraintData> attachmentConstraints;   // cloth-to-cloth attachments (empty by default)
+    std::vector<XPBDTetherData> tethers;                               // long-range attachments (empty by default)
 
     Vec3 gravity{0.0f, -9.81f, 0.0f};
     int substeps = 4;
@@ -69,6 +70,7 @@ public:
     // the cloth constraints (ClothTriangleCollision self-collision).
     std::function<void(int, int)> contactDetectHook;
     std::function<void()> contactSolveHook;
+    bool contactSolveFirst = false;   // true: contactSolveHook at the start of every iteration (before stretch) instead of last
 
     // Bending gradient: false (default) = central finite differences (solveBending); true = closed-form gradient of
     // the same constraint (solveBendingAnalytic), ~25x cheaper. See XPBDConstraints.h.
@@ -562,6 +564,7 @@ public:
             lap(profile.predict);
 
             for (int iter = 0; iter < iterationsPerSubstep; ++iter) {
+                if (contactSolveFirst && contactSolveHook) contactSolveHook();
                 for (auto& c : distanceConstraints)
                     XPBDConstraintSolver::solveDistance(c, positions, invMass, h,
                                                         &warpTensileCurve, &weftTensileCurve);
@@ -578,7 +581,9 @@ public:
                     XPBDConstraintSolver::solveSewing(c, positions, invMass, h);
                 for (auto& c : attachmentConstraints)
                     XPBDConstraintSolver::solveAttachment(c, positions, invMass, h);
-                if (contactSolveHook) contactSolveHook();
+                for (const auto& c : tethers)
+                    XPBDConstraintSolver::solveTether(c, positions, invMass);
+                if (!contactSolveFirst && contactSolveHook) contactSolveHook();
                 lap(profile.sewing);
             }
 

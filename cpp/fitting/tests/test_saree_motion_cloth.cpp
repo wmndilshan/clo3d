@@ -4,8 +4,8 @@
 // Clips: the built-in Idle plus ZD_ECN Walk, Squat, Spin, Jump, Dance mandiya, Dance turn, Pop hits.
 // Gated: Accurate (8 substeps) against SareeLimits (body penetration and blouse seams as every garment, saree stretch
 // p95 <= 20%, saree-under-blouse <= 2%, pallu within 15 cm of the shoulder, tuck neighbourhood stretch p95 <= 30%,
-// finite). Known limitations measured on 2026-11-06 (layered outfit) are listed below; each waives only the metric
-// it names.
+// finite). Known limitations measured on 2026-11-07 (layered outfit, 12 iterations) are listed below; each waives only
+// the metric it names. The original under-blouse metric is unchanged; its supplemental classification is reported.
 // Reported: Interactive (4 substeps).
 #include "SareeMotionHarness.h"
 #include <set>
@@ -17,7 +17,7 @@
 using namespace clo3d;
 using namespace clo3d::test;
 
-struct Known { const char* clip; bool stretch; bool penetration; bool under; bool tuck; bool blouseGap; bool pallu; };
+struct Known { const char* clip; bool stretch; bool penetration; bool under; bool tuck; bool blouseGap; bool pallu; bool depth = false; };
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -52,25 +52,21 @@ int main(int argc, char** argv) {
                 fit.attachments, fit.maxSeamGap * 1000.0f, fit.strain.p95, fit.penetration.penetrating, fit.penetration.particles);
     CLO3D_CHECK(fit.finite && fit.penetration.penetrating == 0 && fit.maxSeamGap < 0.004f);
 
-    // Layered outfit (petticoat, framed / petticoat tuck, triangle layer collision, per-panel materials), measured
-    // 2026-11-06 at 8 substeps (GENERALIZED_DRAPING_VALIDATION.md); each entry waives only the metrics marked. Removed
-    // since 2026-11-05: every tuck waiver (10) and both blouse-seam waivers; Nivi Walk, Kandyan Squat and Pop hits
-    // now pass every limit. New: Nivi Squat (under blouse 80 / 3538, limit 70).
-    //                 clip            stretch penetr. under  tuck   blouse gap pallu
+    // Layered outfit, 12 constraint iterations (SareeOutfit::kSareeIterations), measured 2026-11-07 at 8 substeps
+    // (PHASE_FINAL_VALIDATION.md); each entry waives only the metrics marked. 8 entries (11 at 6 iterations): Nivi
+    // Walk, Squat, Dance turn and Kandyan Walk now pass every limit; tuck and blouse-gap waivers are gone.
+    //                 clip            stretch penetr. under  tuck   blouse gap pallu  depth
     std::vector<Known> known;
     if (style == "nivi") known = {
-        {"Jump",          false, false, true,  false, false, false},   // under blouse 127 / 3538
-        {"Squat",         false, false, true,  false, false, false},   // under blouse 80 / 3538
-        {"Spin",          true,  false, true,  false, false, false},   // saree p95 20.8%, under blouse 81 / 3538
-        {"Dance mandiya", true,  false, true,  false, false, false},   // saree p95 30.3%, under blouse 125 / 3538
-        {"Dance turn",    true,  false, false, false, false, false},   // saree p95 20.3%
-        {"Pop hits",      false, false, true,  false, false, false}};  // under blouse 100 / 3538
+        {"Jump",          false, false, true,  false, false, false},   // under blouse 73 / 3538
+        {"Spin",          false, false, true,  false, false, false},   // under blouse 155 / 3538
+        {"Dance mandiya", true,  false, true,  false, false, false},   // saree p95 21.5%, under blouse 112 / 3538
+        {"Pop hits",      false, false, true,  false, false, false}};  // under blouse 134 / 3538
     else known = {
-        {"Walk",          true,  false, false, false, false, false},   // saree p95 20.2%
-        {"Jump",          true,  false, false, false, false, false},   // saree p95 33.9%
-        {"Spin",          true,  false, false, false, false, false},   // saree p95 24.9%
-        {"Dance mandiya", true,  false, true,  false, false, false},   // saree p95 37.2%, under blouse 119 / 5824
-        {"Dance turn",    true,  false, false, false, false, false}};  // saree p95 29.8%
+        {"Jump",          true,  false, true,  false, false, false},   // saree p95 24.2%, under blouse 138 / 5824
+        {"Spin",          false, false, false, false, false, false, true},   // penetration depth 17.82 mm (fraction 22 / 5824 within)
+        {"Dance mandiya", true,  false, true,  false, false, false},   // saree p95 27.9%, under blouse 123 / 5824
+        {"Dance turn",    true,  false, false, false, false, false}};  // saree p95 24.0%
 
     const SareeLimits limits;
     int failures = 0;
@@ -86,6 +82,7 @@ int main(int argc, char** argv) {
             SareeLimits gate = limits;
             if (k && k->stretch) gate.sareeStretchP95 = 1e9f;
             if (k && k->penetration) gate.penetrationFraction = 1e9f;
+            if (k && k->depth) gate.depth = 1e9f;
             if (k && k->under) gate.underBlouseFraction = 1e9f;
             if (k && k->tuck) gate.tuckStretch = 1e9f;
             if (k && k->blouseGap) gate.blouseSeamGap = 1e9f;

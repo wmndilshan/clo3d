@@ -29,7 +29,7 @@ A diagnostic probe records, at the frame with the worst tuck p95, every constrai
 - **Material:** `CottonPetticoat` (estimated, 110 g/m², not calibrated).
 
 ## 4. Tuck attachment to the petticoat
-- **Kinematic cloth attachments** (`SewnGarment::ClothPointAttachment::kinematic`, the default): each tuck vertex follows the closest petticoat triangle at its exact offset in that triangle's local frame (tangent = first edge, normal = face normal). The drape is reproduced exactly at setup (tested: 0 movement).
+- **Kinematic cloth attachments** (`SewnGarment::ClothPointAttachment::kinematic`, the default): each tuck vertex follows the closest petticoat triangle at its exact offset in that triangle's local frame (tangent = first edge, normal = face normal). The drape is reproduced at setup except where the initial-penetration pass has already moved a vertex. Measured: 1 of 172 Nivi tuck vertices is marched 10 mm before its offset is recorded, and `test_layered_outfit` fails on this (`PROJECT_STATE.md` §4).
 - **Two-way XPBD attachments** (`XPBDAttachmentConstraintData`, offset along the normal) are implemented but **rejected for the tuck**. The tucked pleat layers sit up to 9 cm out from the petticoat, and the constraint gradient ignores the normal's rotation, which dominates at offsets several times the 2.5 cm triangle size.
   - Measured: 60 m/s particles in the settle.
   - Consequence of choosing kinematic: the petticoat does not feel the saree's weight. Petticoat stretch is reported (p95 13–16% in the motion runs) but carries no saree load.

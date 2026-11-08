@@ -163,6 +163,7 @@ public:
 
     // ---- layered engine ----
     static constexpr float kParticleRadius = 0.0028f;
+    static constexpr int kSareeIterations = 12;
     static bool fitAlone(AvatarGarment& g, DeformableBodyCollider& collider, FitReport& report, const char* phase, const Progress& progress,
                          std::string& error) {
         GarmentSimulation sim;
@@ -205,7 +206,10 @@ public:
     }
 
     // Closest triangle of the vertex range [lo, hi) to p (face region preferred) as a point attachment.
-    static bool attachToCloth(const SewnGarment& s, size_t lo, size_t hi, uint32_t particle, float compliance, SewnGarment::ClothPointAttachment& out) {
+    // maxAbsX: only triangles whose centroid lies within |x| < maxAbsX (e.g. the bodice inside the shoulder joints,
+    // excluding sleeves and armholes); infinite = any triangle of the range.
+    static bool attachToCloth(const SewnGarment& s, size_t lo, size_t hi, uint32_t particle, float compliance, SewnGarment::ClothPointAttachment& out,
+                              float maxAbsX = 1e30f) {
         const auto& P = s.placedMesh.vertices;
         const auto& I = s.flatMesh.indices;
         const Vec3 p = P[particle];
@@ -214,6 +218,7 @@ public:
         for (size_t t = 0; t + 2 < I.size(); t += 3) {
             const uint32_t a = I[t], b = I[t + 1], c = I[t + 2];
             if (a < lo || a >= hi) continue;
+            if (std::abs(P[a].x + P[b].x + P[c].x) / 3.0f >= maxAbsX) continue;
             const clothcollision::TriPoint cp = clothcollision::closestOnTriangle(p, P[a], P[b], P[c]);
             // Tangential residual (0 for a face-region closest point) is what attaching would move the particle.
             Vec3 n = glm::cross(P[b] - P[a], P[c] - P[a]);
@@ -264,6 +269,12 @@ public:
         FabricPresets::apply(FabricPresets::get(def.includeSaree ? def.fabric : DrapedTextileDefinition::of(def.accessory).preset), sim);
         sim.materials = materials;
         sim.particleRadius = kParticleRadius;   // particle spacing 5.6 mm < textile layer spacing (triangle collision holds the layers)
+        // 12 constraint iterations per substep for outfits with a saree (the global default stays 6). Measured on the
+        // full Accurate matrix (CONTACT_SOLVER_CONVERGENCE.md, PHASE_FINAL_VALIDATION.md): the saree stretch failures
+        // are iteration-limited (fabric hanging from the tuck under inertial load); 6 -> 12 iterations: cases within
+        // every limit 4/16 -> 8/16, saree-stretch exceedances 9 -> 4, tuck and blouse-gap exceedances 3 -> 0; cost
+        // +25-33% step time.
+        if (def.includeSaree) sim.iterations = kSareeIterations;
         sim.layerSplit = 0;
         sim.collision.selfThickness = 0.003f;
         sim.collision.restExclusion = 0.02f;
@@ -387,9 +398,14 @@ public:
             fs.bandEdges.push_back("Saree Tuck");
         }
         if (def.drape.pallu.pin && def.pinAnchor == TuckAnchor::Petticoat) {
+            // Pinned to the blouse BODICE shoulder (triangles inside the shoulder joints, 2 cm margin): the nearest
+            // triangles otherwise include the sleeve cap, which follows the arm (measured: pallu 0.37 m off the
+            // shoulder in Nivi Spin). The pin then moves with the blouse instead of the skin, so the blouse cannot rise
+            // past a kinematic pinned band (UNDER_BLOUSE_CLASSIFICATION_ANALYSIS.md).
+            const float bodice = std::abs(L.leftShoulder.x) - 0.02f;
             for (uint32_t v : out.drape.pin) {
                 SewnGarment::ClothPointAttachment a;
-                if (attachToCloth(out.garment.sewn, 0, out.blouseVertices, out.sareeVertex(v), 0.0f, a)) out.garment.sewn.clothAttachments.push_back(a);
+                if (attachToCloth(out.garment.sewn, 0, out.blouseVertices, out.sareeVertex(v), 0.0f, a, bodice)) out.garment.sewn.clothAttachments.push_back(a);
             }
         } else if (def.drape.pallu.pin) {
             fs.bandEdges.push_back("Saree Pallu Pin");

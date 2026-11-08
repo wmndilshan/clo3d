@@ -79,6 +79,8 @@ public:
     const std::vector<uint32_t>& sourceVertices() const { return sourceVertex_; }
     // Render-mesh vertex index of corner k of proxy triangle t.
     uint32_t triangleRenderVertex(uint32_t t, int k) const { return sourceVertex_[indices_[3 * t + k]]; }
+    // Corner k of proxy triangle t at the current query pose.
+    const Vec3& triangleQueryVertex(uint32_t t, int k) const { return query_[indices_[3 * t + k]]; }
 
     // New pose from the full render-mesh positions. The previous pose is retained for interpolation.
     void update(const std::vector<Vec3>& renderPositions) {
@@ -279,9 +281,29 @@ public:
         const std::vector<char>* only = nullptr;
     };
 
+    // Optional arm-side rule for cloth that hangs between the arms and the torso (bodice, skirt). `trunk` flags those
+    // particles. Mode 0: off. Mode 1: they do not collide with the arms at all. Mode 2: only the arm surface that faces the
+    // torso pushes them, towards the torso, and the torso has the last word. Without this rule, a particle reached by a
+    // limb goes to the nearest surface whichever side it came from, so it can be expelled through the arm to its outer
+    // side and the cloth then lies over the arm (SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md). Needs configureOverlapParts.
+    struct ArmSideRule {
+        int mode = 0;
+        std::vector<uint8_t> trunk;
+        float minFacing = 0.0f;   // mode 2: an arm surface pushes if normal . (direction to the torso) exceeds this
+        float maxPush = 1.0f;     // mode 2: a particle further than this inside the arm is not pushed (it did not just reach that surface)
+    };
+    // Builds the arm-free query tree used by the rule (no effect on any other query).
+    void enableArmSideQueries() {
+        if (triPart_.empty() || !partTrees_[0].nodes.empty()) return;
+        std::vector<uint32_t> tris;
+        for (size_t t = 0; t < triangleCount(); ++t) if (triPart_[t] != 2 && triPart_[t] != 3) tris.push_back(static_cast<uint32_t>(t));
+        buildTreeOver(partTrees_[0], std::move(tris));
+        refit(partTrees_[0]);
+    }
+
     ProjectionStats project(std::vector<Vec3>& positions, const std::vector<float>& invMass, float thickness,
                             const std::vector<Vec3>* prevPositions = nullptr, float friction = 0.0f,
-                            ProjectionCache* cache = nullptr) const {
+                            ProjectionCache* cache = nullptr, const ArmSideRule* armSide = nullptr) const {
         ProjectionStats s;
         const float searchRadius = thickness + queryMargin_;
         if (cache) {
@@ -292,8 +314,13 @@ public:
             if (i < invMass.size() && invMass[i] <= 0.0f) continue;
             if (cache && cache->only && !(*cache->only)[i]) continue;
             Vec3& p = positions[i];
-            const BodyContact c = cache ? closestFiltered(p, searchRadius, -1, cache->lastTriangle[i]) : closest(p, searchRadius);
-            if (cache && c.found) cache->lastTriangle[i] = c.triangle;
+            const bool trunk = armSide != nullptr && armSide->mode != 0 && i < armSide->trunk.size() && armSide->trunk[i] && overlapEnabled_;
+            if (trunk && armSide->mode >= 2) projectOntoInnerArmFace(p, thickness, searchRadius, armSide->minFacing, armSide->maxPush, armSide->mode == 3, s, cache, i);
+            // Trunk cloth: the arms are handled below, and the torso under an arm is real surface for it (the overlap mask
+            // describes the hull seen from outside the arm, which this cloth is not).
+            const BodyContact c = trunk ? closestFiltered(p, searchRadius, 0)
+                                        : (cache ? closestFiltered(p, searchRadius, -1, cache->lastTriangle[i]) : closest(p, searchRadius));
+            if (cache && c.found && !trunk) cache->lastTriangle[i] = c.triangle;
             if (!c.found || c.signedDistance >= thickness) continue;
             if (cache) cache->corrected[i] = 1;
             const Vec3 corrected = c.point + c.normal * thickness;
@@ -342,6 +369,49 @@ public:
     float queryMargin() const { return queryMargin_; }
 
 private:
+    // Mode 2 of ArmSideRule: moves p off the arm's torso-facing surface. A particle whose nearest arm surface faces away
+    // from the torso is left where it is: it is inside the arm or beyond it, and pushing it would put it over the arm.
+    void projectOntoInnerArmFace(Vec3& p, float thickness, float searchRadius, float minFacing, float maxPush, bool walkBack, ProjectionStats& s, ProjectionCache* cache, size_t i) const {
+        const auto nearestArm = [&](const Vec3& q) {
+            BodyContact a = closestFiltered(q, searchRadius, 2);
+            const BodyContact b = closestFiltered(q, searchRadius, 3);
+            if (b.found && (!a.found || std::abs(b.signedDistance) < std::abs(a.signedDistance))) a = b;
+            return a;
+        };
+        BodyContact a = nearestArm(p);
+        if (!a.found || a.signedDistance >= thickness) return;
+        if (!walkBack && thickness - a.signedDistance > maxPush) return;
+        const BodyContact torso = closestFiltered(a.point, 1.0f, 1);
+        if (!torso.found) return;
+        const Vec3 toTorso = torso.point - a.point;
+        const float toTorsoLength = glm::length(toTorso);
+        if (toTorsoLength > 1e-6f && glm::dot(a.normal, toTorso) / toTorsoLength <= minFacing) {
+            // Nearest surface is the far side of the arm. Mode 3: only if the particle is inside the arm, walk it across
+            // towards the torso, up to the arm's largest width, until the nearest arm surface is one that may push it.
+            if (!walkBack || a.signedDistance >= 0.0f) return;
+            const Vec3 step = (toTorso / toTorsoLength) * 0.01f;
+            Vec3 q = p;
+            bool found = false;
+            for (int k = 0; k < 12 && !found; ++k) {
+                q += step;
+                const BodyContact h = nearestArm(q);
+                if (!h.found) break;
+                const BodyContact t = closestFiltered(h.point, 1.0f, 1);
+                if (!t.found) break;
+                const Vec3 d = t.point - h.point;
+                const float dl = glm::length(d);
+                if (dl > 1e-6f && glm::dot(h.normal, d) / dl > minFacing) { a = h; found = true; }
+            }
+            if (!found) return;
+        }
+        const Vec3 corrected = a.point + a.normal * thickness;
+        s.maxCorrection = std::max(s.maxCorrection, glm::length(corrected - p));
+        s.sumCorrection += glm::length(corrected - p);
+        s.corrected++;
+        p = corrected;
+        if (cache) cache->corrected[i] = 1;
+    }
+
     struct Node { Vec3 lo, hi; uint32_t left = 0, right = 0, first = 0, count = 0; };
     struct Tree { std::vector<uint32_t> order; std::vector<Node> nodes; };
 

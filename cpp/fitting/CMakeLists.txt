@@ -112,3 +112,47 @@ if(BUILD_TESTING)
     add_test(NAME test_body_measurements COMMAND test_body_measurements)
     set_tests_properties(test_body_measurements PROPERTIES TIMEOUT 600)
 endif()
+
+if(BUILD_TESTING)
+    # Sri Lankan-style school uniform (white frock + gathered skirt + tie): pattern, fitting, tie, rendering and
+    # all ZD_ECN motions (SCHOOL_UNIFORM_*.md).
+    add_executable(test_school_uniform_pattern tests/test_school_uniform_pattern.cpp)
+    target_link_libraries(test_school_uniform_pattern PRIVATE clo3d_fitting)
+    add_test(NAME test_school_uniform_pattern COMMAND test_school_uniform_pattern)
+    set_tests_properties(test_school_uniform_pattern PROPERTIES TIMEOUT 600)
+
+    add_executable(test_school_uniform_fitting tests/test_school_uniform_fitting.cpp)
+    target_link_libraries(test_school_uniform_fitting PRIVATE clo3d_fitting)
+    add_test(NAME test_school_uniform_fitting COMMAND test_school_uniform_fitting)
+    set_tests_properties(test_school_uniform_fitting PROPERTIES TIMEOUT 1200)
+
+    add_executable(test_school_uniform_tie tests/test_school_uniform_tie.cpp)
+    target_link_libraries(test_school_uniform_tie PRIVATE clo3d_fitting)
+    add_test(NAME test_school_uniform_tie COMMAND test_school_uniform_tie)
+    set_tests_properties(test_school_uniform_tie PROPERTIES TIMEOUT 1200)
+
+    add_executable(test_school_uniform_rendering tests/test_school_uniform_rendering.cpp)
+    target_link_libraries(test_school_uniform_rendering PRIVATE clo3d_fitting clo3d_rendering clo3d_avatar glfw opengl32)
+    add_test(NAME test_school_uniform_rendering COMMAND test_school_uniform_rendering)
+
+    add_executable(test_school_uniform_motion_cloth tests/test_school_uniform_motion_cloth.cpp)
+    target_link_libraries(test_school_uniform_motion_cloth PRIVATE clo3d_fitting)
+    add_test(NAME test_school_uniform_motion_cloth COMMAND test_school_uniform_motion_cloth)
+    set_tests_properties(test_school_uniform_motion_cloth PROPERTIES TIMEOUT 14400)
+
+    add_executable(test_arm_side_rule tests/test_arm_side_rule.cpp)
+    target_link_libraries(test_arm_side_rule PRIVATE clo3d_fitting)
+    add_test(NAME test_arm_side_rule COMMAND test_arm_side_rule)
+
+    add_executable(test_school_uniform_rollup tests/test_school_uniform_rollup.cpp)
+    target_link_libraries(test_school_uniform_rollup PRIVATE clo3d_fitting)
+    add_test(NAME test_school_uniform_rollup COMMAND test_school_uniform_rollup)
+    set_tests_properties(test_school_uniform_rollup PROPERTIES TIMEOUT 3600)
+
+    add_executable(test_arm_cloth_intersection tests/test_arm_cloth_intersection.cpp)
+    target_link_libraries(test_arm_cloth_intersection PRIVATE clo3d_fitting)
+    add_test(NAME test_arm_cloth_intersection COMMAND test_arm_cloth_intersection)
+    # Frame-indexed motion diagnostic (not a test): SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md.
+    add_executable(diagnostic_school_uniform_motion tests/diagnostic_school_uniform_motion.cpp)
+    target_link_libraries(diagnostic_school_uniform_motion PRIVATE clo3d_fitting)
+endif()

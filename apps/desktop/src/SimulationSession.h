@@ -14,6 +14,8 @@
 #include "cpp/fitting/TrouserGarments.h"
 #include "cpp/fitting/SareeOutfit.h"
 #include "cpp/fitting/OutfitBuildJob.h"
+#include "cpp/fitting/SchoolUniformGarments.h"
+#include "cpp/physics/LayerPenetrationClassifier.h"
 #include "cpp/fitting/BodyColliderSetup.h"
 #include "cpp/garment/DefaultTShirtMesh.h"
 #include "cpp/physics/GPUXPBDClothSolver.h"
@@ -53,6 +55,7 @@ public:
         if (!initialized_) return;
         pollOutfitJob();
         if (outfitJob_.busy()) { updateBody(); return; }   // the fitting pose is held while the outfit is prepared
+        if (collisionDiagnostics_ && (++diagnosticFrame_ % 15) == 0) refreshCollisionDiagnostic();
         if (!garmentSim_.fitActive()) motion_.advance(frameDt);
         updateBody();
         if (garmentSim_.fitActive()) {
@@ -81,6 +84,7 @@ public:
     static int fitPoseClipFor(GarmentKind kind) {
         switch (kind) {
             case GarmentKind::SetInSleeveTee: case GarmentKind::Blouse: case GarmentKind::SareeBlouse: case GarmentKind::SareeOutfit:
+            case GarmentKind::SchoolUniform:
                 return MotionController::kAPoseClip;
             case GarmentKind::Jeans: case GarmentKind::DenimShorts: return MotionController::kTrouserFitClip;
             default: return -1;
@@ -92,6 +96,7 @@ public:
             case GarmentKind::Jeans: case GarmentKind::DenimShorts: return FabricPresetId::Denim;
             case GarmentKind::Blouse: return FabricPresetId::WovenBlouse;
             case GarmentKind::SareeBlouse: case GarmentKind::SareeOutfit: return FabricPresetId::SilkLike;
+            case GarmentKind::SchoolUniform: return FabricPresetId::SchoolCotton;
             default: return FabricPresetId::CottonJersey;
         }
     }
@@ -134,6 +139,13 @@ public:
             case GarmentKind::Jeans: avatarGarment_ = TrouserGarments::jeans(L); break;
             case GarmentKind::DenimShorts: avatarGarment_ = TrouserGarments::shorts(L); break;
             case GarmentKind::Blouse: avatarGarment_ = BlouseGarments::blouse(L, joints); break;
+            case GarmentKind::SchoolUniform: {
+                uniformConfig_.frockFabric = fabric_;
+                const auto t0 = std::chrono::steady_clock::now();
+                avatarGarment_ = SchoolUniformGarments::build(L, joints, uniformConfig_);
+                uniformBuildMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                break;
+            }
             case GarmentKind::SareeBlouse:
                 avatarGarment_ = SareeBlouseGarments::build(L, joints, outfit_.blouse);
                 FabricPresets::apply(FabricPresets::get(fabric_), avatarGarment_.sim);
@@ -175,6 +187,17 @@ public:
     // Main thread: index ranges per outfit layer (drawn with their own materials), simulation setup, fitting.
     void installGarment(GarmentKind kind, bool startFitting) {
         blouseIndices_.clear(); sareeIndices_.clear(); petticoatIndices_.clear(); accessoryIndices_.clear();
+        frockIndices_.clear(); tieIndices_.clear();
+        diagnosticTris_.clear(); diagnostic_ = CollisionDiagnostic{};
+        if (kind == GarmentKind::SchoolUniform) {
+            // Frock (layer 0) and tie (layer 1) drawn with their own render materials.
+            const auto& I = avatarGarment_.sewn.flatMesh.indices;
+            const auto& lay = avatarGarment_.sewn.vertexLayer;
+            for (size_t t = 0; t + 2 < I.size(); t += 3) {
+                auto& dst = (I[t] < lay.size() && lay[I[t]] == 1) ? tieIndices_ : frockIndices_;
+                dst.insert(dst.end(), {I[t], I[t + 1], I[t + 2]});
+            }
+        }
         if (kind == GarmentKind::SareeOutfit && (outfitBuild_.sareeVertices > 0 || outfitBuild_.accessoryVertices > 0)) {
             const auto& I = avatarGarment_.sewn.flatMesh.indices;
             for (size_t t = 0; t + 2 < I.size(); t += 3) {
@@ -189,6 +212,70 @@ public:
         garmentSim_.setupSewn(avatarGarment_.sewn, collider_, avatarGarment_.sim);
         setupMilliseconds_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (startFitting) startFit();
+    }
+
+    // ---- collision diagnostics (optional overlay; UNDER_BLOUSE_CLASSIFICATION_ANALYSIS.md) ----
+    // The original "saree under the blouse" metric (same definition as cpp/fitting/tests/SareeMotionHarness.h: saree
+    // particle within 3 cm of a blouse particle, more than 5 mm beneath it along that particle's body normal, and closer
+    // to the body) and the supplemental classification of its members against the blouse surface.
+    struct CollisionDiagnostic {
+        size_t original = 0, crossing = 0, opening = 0, outside = 0, ambiguous = 0, boundaryVertices = 0;
+        float deepestCrossingMm = 0.0f;
+        GarmentDetails crossingMarkers, openingMarkers, outsideMarkers, boundaryMarkers;
+    };
+    bool& collisionDiagnostics() { return collisionDiagnostics_; }
+    const CollisionDiagnostic& collisionDiagnostic() const { return diagnostic_; }
+    void refreshCollisionDiagnostic() {
+        diagnostic_ = CollisionDiagnostic{};
+        if (!hasSaree()) return;
+        const auto& P = garmentSim_.solver().positions;
+        const SewnGarment& g = avatarGarment_.sewn;
+        const uint32_t nbl = static_cast<uint32_t>(outfitBuild_.blouseVertices), nb = static_cast<uint32_t>(outfitBuild_.sareeBase()),
+                       ne = static_cast<uint32_t>(outfitBuild_.accessoryBase());
+        if (diagnosticTris_.empty()) {
+            const auto& I = g.flatMesh.indices;
+            for (size_t t = 0; t + 2 < I.size(); t += 3) if (I[t] < nbl) diagnosticTris_.push_back({I[t], I[t + 1], I[t + 2]});
+            diagnosticClassifier_.setup(diagnosticTris_);
+            std::vector<uint32_t> seam;
+            for (const auto& sp : g.sewing) if (sp.a < nbl && sp.b < nbl) { seam.push_back(sp.a); seam.push_back(sp.b); }
+            diagnosticClassifier_.markInterior(seam);
+            std::map<uint64_t, int> ec;
+            for (const auto& t : diagnosticTris_) for (int k = 0; k < 3; ++k) { uint32_t a = t[k], b = t[(k + 1) % 3]; if (a > b) std::swap(a, b); ec[(uint64_t(a) << 32) | b]++; }
+            std::vector<uint8_t> bnd(nbl, 0);
+            for (const auto& [k, n] : ec) if (n == 1) { bnd[k >> 32] = 1; bnd[k & 0xffffffffu] = 1; }
+            for (uint32_t v : seam) bnd[v] = 0;
+            diagnosticBoundary_.clear();
+            for (uint32_t v = 0; v < nbl; ++v) if (bnd[v]) diagnosticBoundary_.push_back(v);
+        }
+        std::vector<float> dist(ne, 1e9f);
+        std::vector<Vec3> normal(ne, Vec3(0.0f));
+        for (uint32_t i = 0; i < ne; ++i) {
+            if (i >= nbl && i < nb) continue;
+            const BodyContact c = collider_.closest(P[i]);
+            if (c.found) { dist[i] = c.signedDistance; normal[i] = c.normal; }
+        }
+        for (uint32_t i = nb; i < ne; ++i) {
+            bool bad = false;
+            for (uint32_t b = 0; b < nbl && !bad; ++b)
+                bad = glm::length(P[b] - P[i]) < 0.03f && glm::dot(P[i] - P[b], normal[b]) < -0.005f && dist[i] < dist[b];
+            if (!bad) continue;
+            ++diagnostic_.original;
+            const LayerClassification lc = diagnosticClassifier_.classify(P[i], P, [&](const Vec3& q) {
+                const BodyContact c = collider_.closest(q);
+                return c.found ? c.normal : Vec3(0.0f);
+            });
+            switch (lc.relation) {
+                case LayerRelation::Crossing:
+                    ++diagnostic_.crossing; diagnostic_.crossingMarkers.addVertexDisc(i, 0.007f, 0.004f, 0);
+                    diagnostic_.deepestCrossingMm = std::max(diagnostic_.deepestCrossingMm, -lc.signedDistance * 1000.0f);
+                    break;
+                case LayerRelation::Opening: ++diagnostic_.opening; diagnostic_.openingMarkers.addVertexDisc(i, 0.007f, 0.004f, 0); break;
+                case LayerRelation::Outside: ++diagnostic_.outside; diagnostic_.outsideMarkers.addVertexDisc(i, 0.006f, 0.003f, 0); break;
+                default: ++diagnostic_.ambiguous; diagnostic_.outsideMarkers.addVertexDisc(i, 0.004f, 0.003f, 0); break;
+            }
+        }
+        for (uint32_t v : diagnosticBoundary_) diagnostic_.boundaryMarkers.addVertexDisc(v, 0.003f, 0.002f, 0);
+        diagnostic_.boundaryVertices = diagnosticBoundary_.size();
     }
 
     // ---- background outfit build ----
@@ -248,6 +335,15 @@ public:
     const OutfitDefinition& outfit() const { return outfit_; }
     const OutfitBuild& outfitBuild() const { return outfitBuild_; }
     bool hasSaree() const { return kind_ == GarmentKind::SareeOutfit && outfitBuild_.sareeVertices > 0; }
+    // ---- school uniform ----
+    SchoolUniformConfig& uniformConfig() { return uniformConfig_; }
+    const SchoolUniformConfig& uniformConfigView() const { return uniformConfig_; }
+    SchoolUniformRenderStyle& uniformStyle() { return uniformStyle_; }
+    const SchoolUniformRenderStyle& uniformStyleView() const { return uniformStyle_; }
+    bool isSchoolUniform() const { return kind_ == GarmentKind::SchoolUniform; }
+    const std::vector<uint32_t>& frockIndices() const { return frockIndices_; }
+    const std::vector<uint32_t>& tieIndices() const { return tieIndices_; }
+    double uniformBuildMs() const { return uniformBuildMs_; }
     bool hasPetticoat() const { return kind_ == GarmentKind::SareeOutfit && outfitBuild_.petticoatVertices > 0; }
     const std::vector<uint32_t>& blouseIndices() const { return blouseIndices_; }
     const std::vector<uint32_t>& sareeIndices() const { return sareeIndices_; }
@@ -422,6 +518,16 @@ private:
     OutfitBuild outfitBuild_;
     std::vector<uint32_t> blouseIndices_, sareeIndices_, petticoatIndices_, accessoryIndices_;
     OutfitBuildJob outfitJob_;
+    SchoolUniformConfig uniformConfig_;
+    SchoolUniformRenderStyle uniformStyle_;
+    std::vector<uint32_t> frockIndices_, tieIndices_;
+    double uniformBuildMs_ = 0.0;
+    bool collisionDiagnostics_ = false;
+    uint64_t diagnosticFrame_ = 0;
+    CollisionDiagnostic diagnostic_;
+    std::vector<LayerPenetrationClassifier::Tri> diagnosticTris_;
+    std::vector<uint32_t> diagnosticBoundary_;
+    LayerPenetrationClassifier diagnosticClassifier_;
     SareeDesign accessoryDesign_ = [] { SareeDesign d = SareeDesign::preset(SareePatternFamily::Geometric); d.borderWidth = 0.06f; return d; }();
     bool asyncOutfit_ = true, outfitBuildStartedFit_ = true;
     double lastOutfitBuildMs_ = 0.0, setupMilliseconds_ = 0.0;
