@@ -1,6 +1,8 @@
 # School Uniform: Arms and Hands Through the Skirt
 
-Status on 2026-11-08. In motion captures, the hands and arms come down over the gathered skirt and pass into it, and the fingers poke through. Penetration did not see this: the cloth was not inside the body. A real measure now exists. **Contact frames fell in 7 of 11 Accurate clips (in Dance step only from 59 to 57) and rose in 4. The defect is not fixed.**
+> **Update, later on 2026-11-08.** With the exterior collision (the new default), arm-skirt frames fell further in 9 of 11 Accurate clips. Walk is 89 of 292 frames, from 211 with the arm-side rule and 248 with the legacy hull. Two clips rose from the arm-side rule: Pop hits (5 → 16; legacy 2) and Mandiya (68 → 109; legacy 245). A triangle-level contact response was built and tested (`SCHOOL_UNIFORM_TRIANGLE_CONTACT_IMPLEMENTATION.md`). It clears Walk (89 → 0 frames) but is **off**: it costs 3-4× the step time and opens seams, and in Dance mandiya the hand is sunk 80 mm into the thigh, so the skirt has no valid place there. **Hands still pass into the skirt.** Final counts: `SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md`. The text below is the earlier record, unchanged.
+
+Status on 2026-11-08 (first investigation). In motion captures, the hands and arms come down over the gathered skirt and pass into it, and the fingers poke through. Penetration did not see this: the cloth was not inside the body. A real measure now exists. **Contact frames fell in 7 of 11 Accurate clips (in Dance step only from 59 to 57) and rose in 4. The defect is not fixed.**
 
 ## The measure
 

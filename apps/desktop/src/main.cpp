@@ -48,7 +48,7 @@ struct LaunchOptions {
     bool simulate = false, accurate = false, wireframe = false, normals = false, noGarment = false, noSkin = false;
     int lighting = 0;
     bool openPlacket = false;   // school uniform: front seam sewn only at the buttons
-    bool noArmSide = false;     // school uniform: SchoolUniformConfig::armSideRule = false (baseline comparison)
+    int collision = -1;         // school uniform: SchoolUniformConfig::collision (-1: the default; 0 legacy, 1 arm-side rule, 2 exterior)
     float frameY = -1.0f, frameDistance = -1.0f;   // --frame Y DIST: close-up framing after the camera preset
     std::string outfit;                            // --outfit FILE: saree outfit definition (JSON)
     int sareePattern = -1, blouseStyle = -1;       // --saree-pattern N, --blouse-style N
@@ -83,7 +83,14 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
         else if (a == "--saree-pattern") o.sareePattern = std::atoi(next().c_str());
         else if (a == "--blouse-style") o.blouseStyle = std::atoi(next().c_str());
         else if (a == "--open-placket") o.openPlacket = true;
-        else if (a == "--no-arm-side") o.noArmSide = true;
+        else if (a == "--no-arm-side") o.collision = 0;   // kept: legacy hull (baseline comparison)
+        else if (a == "--collision") {
+            const std::string m = next();
+            if (m == "legacy") o.collision = 0;
+            else if (m == "arm-side") o.collision = 1;
+            else if (m == "exterior") o.collision = 2;
+            else { std::cerr << "unknown --collision mode: " << m << " (legacy | arm-side | exterior)\n"; std::exit(2); }
+        }
         else if (a == "--inspect") o.inspect = true;
         else if (a == "--attachments") o.attachments = true;
         else if (a == "--accessory") o.accessory = next();
@@ -181,7 +188,7 @@ int main(int argc, char** argv) {
     else if (launch.garment == "school_uniform" || launch.garment == "school_uniform_notie") {
         simulation.uniformConfig().tie = launch.garment == "school_uniform";
         simulation.uniformConfig().closedPlacket = !launch.openPlacket;
-        simulation.uniformConfig().armSideRule = !launch.noArmSide;
+        if (launch.collision >= 0) simulation.uniformConfig().collision = static_cast<clo3d::SchoolUniformConfig::Collision>(launch.collision);
         simulation.selectGarment(clo3d::GarmentKind::SchoolUniform, true);
     }
     if (!launch.outfit.empty()) {
@@ -296,7 +303,7 @@ int main(int argc, char** argv) {
                 if (!clo3d::ui::writePngRgb(file, w, h, flipped)) std::cerr << "screenshot write failed\n";
                 std::cout << "CAPTURE file=" << file << " frame=" << smokeFrame << " clip=\"" << simulation.motion().clipName(simulation.motion().clipIndex())
                           << "\" t=" << simulation.motion().timeSeconds() << " accurate=" << launch.accurate << " placket=" << simulation.uniformConfigView().closedPlacket
-                          << " arm_side=" << simulation.uniformConfigView().armSideRule << " camera=" << launch.camera << "\n";
+                          << " collision=" << static_cast<int>(simulation.uniformConfigView().collision) << " camera=" << launch.camera << "\n";
             }
             if (smokeFrame >= launch.smokeFrames) {
                 if (!launch.screenshot.empty()) {

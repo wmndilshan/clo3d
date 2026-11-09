@@ -269,8 +269,9 @@ public:
         D.addDisc(s, 4, Vec2(0.016f, 0.5f * hb), 0.0085f, 0.003f);
     }
 
-    static AvatarGarment jeans(const BodyLandmarks& L, float spacing = 0.025f) { return build(L, TrouserStyle::jeans(), spacing); }
-    static AvatarGarment shorts(const BodyLandmarks& L, float spacing = 0.025f) { return build(L, TrouserStyle::shorts(), spacing); }
+    // Body friction reference: per-garment opt-in (GARMENT_BODY_FRICTION_ROLLOUT.md), jeans and shorts decided separately.
+    static AvatarGarment jeans(const BodyLandmarks& L, float spacing = 0.025f) { AvatarGarment g = build(L, TrouserStyle::jeans(), spacing); g.sim.bodyFrictionSubstepReference = false; return g; }   // off: Accurate Jump out of limits
+    static AvatarGarment shorts(const BodyLandmarks& L, float spacing = 0.025f) { AvatarGarment g = build(L, TrouserStyle::shorts(), spacing); g.sim.bodyFrictionSubstepReference = false; return g; }   // off: Interactive Squat out of limits
 
     // The measured block. Exposed for tests and documentation.
     static TrouserBlock block(const BodyLandmarks& L, const TrouserStyle& st) {

@@ -348,7 +348,15 @@ void AppShell::renderCharacterStudio(SimulationSession& session) {
                 ImGui::SliderFloat("Front neck depth (m)", &u.frontNeckDepth, 0.05f, 0.12f, "%.3f");
                 ImGui::SliderInt("Buttons", &u.buttons, 3, 8);
                 ImGui::Checkbox("Closed placket (off: sewn at the buttons only)", &u.closedPlacket);
-                ImGui::Checkbox("Arm-side collision rule", &u.armSideRule);
+                {
+                    int mode = static_cast<int>(u.collision);
+                    const char* names[] = {"Legacy hull", "Arm-side rule (old workaround)", "Exterior hull (default)"};
+                    if (ImGui::Combo("Body collision", &mode, names, 3)) u.collision = static_cast<clo3d::SchoolUniformConfig::Collision>(mode);
+                    if (u.collision == clo3d::SchoolUniformConfig::Collision::Exterior) {
+                        ImGui::Checkbox("Tie / head triangle contacts", &u.tieHeadContacts);
+                        ImGui::Checkbox("Hand / skirt triangle contacts (slow, experimental)", &u.handContacts);
+                    }
+                }
                 ImGui::Checkbox("School tie", &u.tie);
                 if (u.tie) {
                     ImGui::SliderFloat("Tie length (m)", &u.tieLength, 0.30f, 0.50f, "%.3f");

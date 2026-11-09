@@ -44,6 +44,10 @@ inline bool buildBodyCollider(DeformableBodyCollider& collider, const CharacterA
         junction[i] = foreign > junctionWeight ? 1 : 0;
     }
     collider.configureOverlapParts(part, junction);
+    // Skinning segments as regions for the exterior hull's candidate test (no effect unless the hull is enabled).
+    std::vector<int8_t> region(src.size(), 0);
+    for (size_t i = 0; i < src.size(); ++i) region[i] = static_cast<int8_t>(std::max<int>(0, body.rig.vertexSegment[src[i]]));
+    collider.setVertexRegions(region);
     return true;
 }
 

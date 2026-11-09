@@ -1,5 +1,7 @@
 # School Uniform Motion Validation
 
+> **Historical: superseded by `SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md`** (exterior collision, the current default). This document records the arm-side-rule configuration as it was validated earlier on 2026-11-08. It is unchanged except for this note. One correction applies to it: the depths in its tables were measured against the legacy hull, which under-reports. By the winding-number reference, both the rule-off and the rule-on configurations had 36-52 mm of cloth inside the body on every clip (`SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md`, section 2).
+
 Test: `test_school_uniform_motion_cloth` (`cpp/fitting/tests/`), shared measurements in `SchoolUniformHarness.h`. Final run on 2026-11-08, with the arm-side collision rule on (the default, `SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md`). The tables come from the matrix run, and the full CTest run on the same source reproduced every value except timing.
 
 ## Result: the test fails on 9 of 11 Accurate clips

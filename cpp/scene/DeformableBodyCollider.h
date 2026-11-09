@@ -43,11 +43,18 @@ struct PenetrationStats {
 
 struct ProjectionStats {
     size_t corrected = 0;
+    size_t sideKept = 0;              // ArmSideRule mode 4: corrections redirected from an outer arm face
+    size_t creaseIterations = 0;      // exterior hull: extra projections at creases
     float maxCorrection = 0.0f;
     double sumCorrection = 0.0;
+    double sumFriction = 0.0;         // total tangential (friction) displacement removed, metres
 };
 
 class DeformableBodyCollider {
+private:
+    struct Node { Vec3 lo, hi; uint32_t left = 0, right = 0, first = 0, count = 0; };
+    struct Tree { std::vector<uint32_t> order; std::vector<Node> nodes; };
+
 public:
     // includeTriangle (optional, one flag per render triangle) selects the proxy triangles.
     bool build(const GarmentMesh& renderMesh, const std::vector<char>& includeTriangle = {}) {
@@ -81,6 +88,14 @@ public:
     uint32_t triangleRenderVertex(uint32_t t, int k) const { return sourceVertex_[indices_[3 * t + k]]; }
     // Corner k of proxy triangle t at the current query pose.
     const Vec3& triangleQueryVertex(uint32_t t, int k) const { return query_[indices_[3 * t + k]]; }
+    // Proxy vertex k of triangle t, and a proxy vertex's position / normal at the current query pose.
+    uint32_t triangleVertex(uint32_t t, int k) const { return indices_[3 * t + k]; }
+    const Vec3& queryVertexPosition(uint32_t v) const { return query_[v]; }
+    const Vec3& queryVertexNormal(uint32_t v) const { return normals_[v]; }
+    // Region of a proxy vertex (setVertexRegions, e.g. the skinning segment; -1 when not set).
+    int8_t vertexRegion(uint32_t v) const { return v < vertexRegion_.size() ? vertexRegion_[v] : int8_t(-1); }
+    // Overlap label of a proxy vertex (configureOverlapParts; -1 when not configured).
+    int8_t vertexPart(uint32_t v) const { return v < vertexPart_.size() ? vertexPart_[v] : int8_t(-1); }
 
     // New pose from the full render-mesh positions. The previous pose is retained for interpolation.
     void update(const std::vector<Vec3>& renderPositions) {
@@ -88,10 +103,12 @@ public:
         for (size_t i = 0; i < sourceVertex_.size(); ++i) current_[i] = renderPositions[sourceVertex_[i]];
         alpha_ = 1.0f;
         moving_ = true;
+        frameStart_ = true;
         queryPrev_ = query_;
         query_ = current_;
         refreshQueryGeometry();
-        if (overlapEnabled_) updateOverlapMask();   // per frame, for the end-of-frame pose
+        if (exteriorHull_) updateExteriorMask();     // per frame, for the end-of-frame pose
+        else if (overlapEnabled_) updateOverlapMask();
     }
 
     // Discards motion history (after a teleport / reset, or when the body did not move this frame) so the next
@@ -102,7 +119,13 @@ public:
     void setInterpolation(float alpha) {
         if (!moving_) return;                     // static body: query geometry already equals the current pose
         alpha = std::clamp(alpha, 0.0f, 1.0f);
-        queryPrev_ = query_;
+        // queryPrev_ is the body at the start of this substep (friction's reference). update() leaves query_ at the
+        // END of the new frame, so on the first substep after it query_ is not the start: the start is previous_.
+        // Legacy (substepFrictionReference_ off): query_, i.e. on the first substep of every frame friction sees the
+        // body move backwards by (1 - alpha) of the frame's motion and drags contact cloth against the motion
+        // (SCHOOL_UNIFORM_SPIN_ROOT_CAUSE.md).
+        queryPrev_ = (substepFrictionReference_ && frameStart_) ? previous_ : query_;
+        frameStart_ = false;
         alpha_ = alpha;
         for (size_t i = 0; i < query_.size(); ++i) query_[i] = previous_[i] + (current_[i] - previous_[i]) * alpha;
         refreshQueryGeometry();
@@ -115,6 +138,7 @@ public:
     // vertex (0 = other, 1 = torso, 2 = left arm, 3 = right arm); `junction` marks vertices of the skin-weight blend
     // zone between arm and torso, which are never culled so no hole can open at the shoulder.
     void configureOverlapParts(const std::vector<int8_t>& proxyVertexPart, const std::vector<char>& proxyJunction) {
+        vertexPart_ = proxyVertexPart;
         triPart_.assign(triangleCount(), 0);
         for (size_t t = 0; t < triangleCount(); ++t) {
             const int8_t p0 = proxyVertexPart[indices_[3 * t]], p1 = proxyVertexPart[indices_[3 * t + 1]], p2 = proxyVertexPart[indices_[3 * t + 2]];
@@ -144,7 +168,162 @@ public:
         updateOverlapMask();
     }
 
-    void setOverlapCulling(bool enabled) { overlapEnabled_ = enabled && !triPart_.empty(); updateOverlapMask(); }
+    void setOverlapCulling(bool enabled) { overlapEnabled_ = enabled && !triPart_.empty(); if (!exteriorHull_) updateOverlapMask(); }
+
+    // ---- Exterior hull by winding number (opt-in; SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md) -------------------
+    // The proxy is a closed, consistently oriented mesh that intersects itself where body parts overlap. Its winding
+    // number is 0 outside the body and >= 1 inside it (2 where the arm is sunk into the torso), so "inside the body" is
+    // exact without part labels or normals. A triangle is buried when the point 1 mm outside its centroid is inside the
+    // body; the remaining triangles are the body's exterior surface (the boundary of the union of the parts). This
+    // replaces the label-based overlap mask (updateOverlapMask), which keeps the arm/torso junction band and decides by
+    // the other part's interpolated normals: measured on SMPL, it leaves 230-330 buried triangles exposed and calls a
+    // quarter to a third of the points inside the body near the armpit outside.
+    //
+    // Signs: next to a buried region the nearest exterior point can be on the other part's surface (the crease where
+    // arm meets torso), and its normal does not say which side a point is on. closest() then decides inside/outside by
+    // the winding number ("crease" triangles: exterior triangles sharing a vertex with a buried one).
+    void setExteriorHull(bool enabled) {
+        exteriorHull_ = enabled;
+        if (enabled) updateExteriorMask();
+        else { creaseTri_.clear(); if (overlapEnabled_) updateOverlapMask(); else disabled_.clear(); }
+    }
+    bool exteriorHull() const { return exteriorHull_; }
+    // Friction reference on the first substep of a frame: the body at the start of the substep (true) instead of the
+    // legacy end-of-frame pose (false, the default; see setInterpolation).
+    void setSubstepFrictionReference(bool enabled) { substepFrictionReference_ = enabled; }
+    bool substepFrictionReference() const { return substepFrictionReference_; }
+    // Diagnostic switch (default on): retarget a point inside the body that is in front of its nearest exterior face.
+    void setBehindTarget(bool enabled) { behindTarget_ = enabled; }
+    // Optional body region per proxy vertex (0..63, e.g. the skinning segment). With it, the exterior hull only tests
+    // vertices that lie inside the bounding box of another region: the burial it finds is where regions overlap; a fold
+    // of the skin within one region is then not culled. Without it every vertex is tested.
+    void setVertexRegions(const std::vector<int8_t>& proxyVertexRegion) {
+        vertexRegion_ = proxyVertexRegion.size() == query_.size() ? proxyVertexRegion : std::vector<int8_t>{};
+        if (exteriorHull_) updateExteriorMask();
+    }
+    bool triangleOnCrease(uint32_t t) const { return !creaseTri_.empty() && creaseTri_[t]; }
+
+    // Winding number of the proxy at p from the signed crossings of a ray (+1 leaving through a face, -1 entering).
+    // degenerate (optional): set when a crossing is within 1e-6 of a triangle edge (the count may be off by one).
+    int rayWinding(const Vec3& p, const Vec3& direction, bool* degenerate = nullptr) const {
+        const glm::dvec3 o(p), d(glm::normalize(direction));
+        const glm::dvec3 inv(1.0 / d.x, 1.0 / d.y, 1.0 / d.z);
+        int w = 0;
+        if (tree_.nodes.empty()) return 0;
+        uint32_t stack[96]; int sp = 0; stack[sp++] = 0;
+        while (sp) {
+            const Node& nd = tree_.nodes[stack[--sp]];
+            // Slab test.
+            double t0 = 0.0, t1 = std::numeric_limits<double>::infinity();
+            bool miss = false;
+            for (int a = 0; a < 3 && !miss; ++a) {
+                double ta = (double(nd.lo[a]) - o[a]) * inv[a], tb = (double(nd.hi[a]) - o[a]) * inv[a];
+                if (ta > tb) std::swap(ta, tb);
+                t0 = std::max(t0, ta); t1 = std::min(t1, tb);
+                miss = t0 > t1;
+            }
+            if (miss) continue;
+            if (nd.count) {
+                for (uint32_t k = 0; k < nd.count; ++k) {
+                    const uint32_t t = tree_.order[nd.first + k];
+                    const glm::dvec3 a(query_[indices_[3 * t]]), b(query_[indices_[3 * t + 1]]), c(query_[indices_[3 * t + 2]]);
+                    // Moller-Trumbore.
+                    const glm::dvec3 e1 = b - a, e2 = c - a, pv = glm::cross(d, e2);
+                    const double det = glm::dot(e1, pv);
+                    if (std::abs(det) < 1e-18) continue;
+                    const double id = 1.0 / det;
+                    const glm::dvec3 tv = o - a;
+                    const double u = glm::dot(tv, pv) * id;
+                    if (u < 0.0 || u > 1.0) continue;
+                    const glm::dvec3 qv = glm::cross(tv, e1);
+                    const double v = glm::dot(d, qv) * id;
+                    if (v < 0.0 || u + v > 1.0) continue;
+                    if (glm::dot(e2, qv) * id <= 0.0) continue;
+                    if (degenerate && (u < 1e-6 || v < 1e-6 || u + v > 1.0 - 1e-6)) *degenerate = true;
+                    w += det < 0.0 ? 1 : -1;   // det < 0: the ray leaves through the outward face (normal . d > 0)
+                }
+            } else {
+                if (sp + 2 > 96) break;
+                stack[sp++] = nd.left; stack[sp++] = nd.right;
+            }
+        }
+        return w;
+    }
+    // Inside the body (winding number >= 1), majority of three rays in unrelated directions (a ray through an edge or
+    // vertex can miscount; three rays rarely all do).
+    bool insideBody(const Vec3& p) const {
+        static const Vec3 dirs[3] = {Vec3(0.5773f, 0.6123f, 0.5404f), Vec3(-0.7071f, 0.2236f, -0.6708f), Vec3(0.1491f, -0.9487f, 0.2785f)};
+        // One ray is exact unless it passes through an edge or a vertex; only then are three rays polled.
+        bool degenerate = false;
+        const int w = rayWinding(p, dirs[0], &degenerate);
+        if (!degenerate) return w >= 1;
+        int votes = 0;
+        for (const Vec3& d : dirs) {
+            votes += rayWinding(p, d) >= 1 ? 1 : 0;
+            if (votes == 2) return true;
+        }
+        return false;
+    }
+
+    // A triangle is culled when the point 1 mm outside its centroid or outside any of its corners (along the vertex
+    // normal) is inside the body: a partly buried triangle is culled whole, so no surface point the cloth is projected
+    // onto lies inside another part (measured: keeping partly buried triangles left particles a full collision thickness
+    // inside the other part at creases). The cost is a gap of at most one triangle along each crease.
+    void updateExteriorMask() {
+        const size_t nt = triangleCount();
+        disabled_.assign(nt, 0);
+        // Candidates (setVertexRegions): a vertex can only be buried inside another region, so only vertices inside the
+        // bounding box of a region other than their own are tested. Exact: the box contains that region's volume.
+        std::vector<char> candidate(query_.size(), 1);
+        if (!vertexRegion_.empty()) {
+            constexpr int kRegions = 64;
+            Vec3 lo[kRegions], hi[kRegions];
+            bool used[kRegions] = {};
+            for (int r = 0; r < kRegions; ++r) { lo[r] = Vec3(std::numeric_limits<float>::max()); hi[r] = Vec3(-std::numeric_limits<float>::max()); }
+            for (size_t v = 0; v < query_.size(); ++v) {
+                const int r = vertexRegion_[v] & (kRegions - 1);
+                used[r] = true; lo[r] = glm::min(lo[r], query_[v]); hi[r] = glm::max(hi[r], query_[v]);
+            }
+            for (size_t v = 0; v < query_.size(); ++v) {
+                const int own = vertexRegion_[v] & (kRegions - 1);
+                const Vec3 q = query_[v];
+                bool inBox = false;
+                for (int r = 0; r < kRegions && !inBox; ++r)
+                    inBox = used[r] && r != own && glm::all(glm::greaterThanEqual(q, lo[r] - Vec3(0.002f))) && glm::all(glm::lessThanEqual(q, hi[r] + Vec3(0.002f)));
+                candidate[v] = inBox ? 1 : 0;
+            }
+        }
+        std::vector<char> vertexBuried(query_.size(), 0);
+        for (size_t v = 0; v < query_.size(); ++v) vertexBuried[v] = candidate[v] && insideBody(query_[v] + normals_[v] * 0.001f) ? 1 : 0;
+        for (size_t t = 0; t < nt; ++t) {
+            const Vec3 a = query_[indices_[3 * t]], b = query_[indices_[3 * t + 1]], c = query_[indices_[3 * t + 2]];
+            const Vec3 n = glm::cross(b - a, c - a);
+            const float l = glm::length(n);
+            if (l < 1e-20f) continue;
+            const bool anyCandidate = candidate[indices_[3 * t]] || candidate[indices_[3 * t + 1]] || candidate[indices_[3 * t + 2]];
+            disabled_[t] = (vertexBuried[indices_[3 * t]] || vertexBuried[indices_[3 * t + 1]] || vertexBuried[indices_[3 * t + 2]] ||
+                            (anyCandidate && insideBody((a + b + c) / 3.0f + n * (0.001f / l)))) ? 1 : 0;
+        }
+        // Overlap neighbourhood: exterior triangles within kOverlapRings vertex rings of a culled one. Near them a point can
+        // be inside a part whose own surface there is culled, so its nearest exterior face may have it on the outside
+        // (measured: hand sunk in the thigh, arm within a collision thickness of the torso). Signs there come from the
+        // winding number.
+        constexpr int kOverlapRings = 4;
+        std::vector<char> nearOverlap(query_.size(), 0);
+        for (size_t t = 0; t < nt; ++t)
+            if (disabled_[t]) for (int k = 0; k < 3; ++k) nearOverlap[indices_[3 * t + k]] = 1;
+        for (int ring = 0; ring < kOverlapRings; ++ring) {
+            std::vector<char> grown = nearOverlap;
+            for (size_t t = 0; t < nt; ++t)
+                if (nearOverlap[indices_[3 * t]] || nearOverlap[indices_[3 * t + 1]] || nearOverlap[indices_[3 * t + 2]])
+                    for (int k = 0; k < 3; ++k) grown[indices_[3 * t + k]] = 1;
+            nearOverlap.swap(grown);
+        }
+        creaseTri_.assign(nt, 0);
+        for (size_t t = 0; t < nt; ++t)
+            creaseTri_[t] = !disabled_[t] && (nearOverlap[indices_[3 * t]] || nearOverlap[indices_[3 * t + 1]] || nearOverlap[indices_[3 * t + 2]]);
+        if (!armOuter_.empty() || armSideQueries_) updateArmFacing();
+    }
     bool overlapCulling() const { return overlapEnabled_; }
     size_t culledTriangles() const { return static_cast<size_t>(std::count(disabled_.begin(), disabled_.end(), 1)); }
     bool triangleCulled(uint32_t t) const { return !disabled_.empty() && disabled_[t]; }
@@ -177,6 +356,7 @@ public:
             }
         }
         disabled_.swap(next);
+        if (armSideQueries_) updateArmFacing();
     }
 
     BodyContact closest(const Vec3& p, float maxDistance = std::numeric_limits<float>::infinity()) const {
@@ -185,15 +365,27 @@ public:
 
     // Closest point among triangles of one part (overlap mask ignored).
     BodyContact closestInPart(const Vec3& p, float maxDistance, int8_t part) const { return closestFiltered(p, maxDistance, part); }
+    // Closest point on the exterior surface, skipping the arm's outer faces (mode 4 target; needs enableArmSideQueries).
+    BodyContact closestExcludingArmOuter(const Vec3& p, float maxDistance) const { return closestFiltered(p, maxDistance, -1, UINT32_MAX, armOuter_.empty() ? nullptr : &armOuter_); }
+
+private:
+    BodyContact closestInTree(const Tree& tree, const Vec3& p, float maxDistance) const { return closestFiltered(p, maxDistance, 0, UINT32_MAX, nullptr, &tree); }
+
+public:
 
 private:
     // hint: a triangle likely to be (near) the nearest one, e.g. the particle's nearest triangle in the previous
     // query. Its distance seeds the search bound so the BVH prunes more; the result is still the exact nearest
     // point (the hint only wins exact distance ties, which yield the same surface point).
-    BodyContact closestFiltered(const Vec3& p, float maxDistance, int part, uint32_t hint = UINT32_MAX) const {
+    // exclude (optional, one flag per triangle): further triangles skipped by a full (part < 0) query.
+    // treeOverride: traverse this tree instead (as a part query: no overlap mask, no crease sign).
+    // behindOnly: only triangles whose plane has p on its inner side (exterior-hull target for a point inside the body).
+    BodyContact closestFiltered(const Vec3& p, float maxDistance, int part, uint32_t hint = UINT32_MAX, const std::vector<char>* exclude = nullptr,
+                                const Tree* treeOverride = nullptr, bool behindOnly = false) const {
         BodyContact c;
+        if (treeOverride) part = 0;
         // Part queries traverse that part's own tree; full queries the main tree, skipping culled triangles.
-        const Tree& tree = part >= 0 ? partTrees_[std::clamp(part, 0, 3)] : tree_;
+        const Tree& tree = treeOverride ? *treeOverride : (part >= 0 ? partTrees_[std::clamp(part, 0, 3)] : tree_);
         const std::vector<Node>& nodes_ = tree.nodes;
         const std::vector<uint32_t>& order_ = tree.order;
         if (nodes_.empty()) return c;
@@ -201,7 +393,7 @@ private:
         double best2 = std::isfinite(maxDistance) ? double(maxDistance) * maxDistance : std::numeric_limits<double>::infinity();
         TriangleClosestPoint bestCp;
         uint32_t bestTri = UINT32_MAX;
-        if (part < 0 && hint < triangleCount() && (disabled_.empty() || !disabled_[hint])) {
+        if (part < 0 && !behindOnly && hint < triangleCount() && (disabled_.empty() || !disabled_[hint]) && (!exclude || !(*exclude)[hint])) {
             const glm::dvec3 a(query_[indices_[3 * hint]]), b(query_[indices_[3 * hint + 1]]), cc(query_[indices_[3 * hint + 2]]);
             const TriangleClosestPoint cp = closestPointOnTriangle(pd, a, b, cc);
             if (cp.distanceSquared < best2) { best2 = cp.distanceSquared; bestCp = cp; bestTri = hint; }
@@ -215,6 +407,8 @@ private:
                     const uint32_t t = order_[nd.first + k];
                     if (t == bestTri && t == hint) continue;     // already evaluated as the warm-start candidate
                     if (part < 0 && !disabled_.empty() && disabled_[t]) continue;
+                    if (part < 0 && exclude && (*exclude)[t]) continue;
+                    if (behindOnly && glm::dot(p - query_[indices_[3 * t]], glm::cross(query_[indices_[3 * t + 1]] - query_[indices_[3 * t]], query_[indices_[3 * t + 2]] - query_[indices_[3 * t]])) > 0.0f) continue;
                     const Vec3& fa = query_[indices_[3 * t]]; const Vec3& fb = query_[indices_[3 * t + 1]]; const Vec3& fc = query_[indices_[3 * t + 2]];
                     // Same pruning rule as for BVH nodes, applied to the triangle's own bounding box.
                     {
@@ -244,6 +438,18 @@ private:
         c.normal = ln > 1e-12f ? n / ln : faceNormal(bestTri);
         const float d = static_cast<float>(std::sqrt(best2));
         c.signedDistance = glm::dot(p - c.point, c.normal) < 0.0f ? -d : d;
+        // Exterior hull, overlap neighbourhood: the normal does not tell the side; the winding number does. A point inside
+        // the body that is in front of its nearest exterior face is inside another part whose surface there is culled:
+        // the nearest exterior face it is behind is the way out (for a point inside the union, the nearest boundary point
+        // always has the point on its inner side).
+        if (part < 0 && exteriorHull_ && !behindOnly && !creaseTri_.empty() && creaseTri_[bestTri]) {
+            const bool inside = insideBody(p);
+            c.signedDistance = inside ? -d : d;
+            if (inside && behindTarget_ && glm::dot(p - c.point, faceNormal(bestTri)) > 0.0f) {
+                BodyContact b = closestFiltered(p, maxDistance, -1, UINT32_MAX, exclude, nullptr, true);
+                if (b.found) { b.signedDistance = -std::abs(b.signedDistance); return b; }
+            }
+        }
         return c;
     }
 
@@ -286,6 +492,9 @@ public:
     // torso pushes them, towards the torso, and the torso has the last word. Without this rule, a particle reached by a
     // limb goes to the nearest surface whichever side it came from, so it can be expelled through the arm to its outer
     // side and the cloth then lies over the arm (SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md). Needs configureOverlapParts.
+    // Mode 4 (side-keeping): the ordinary exterior-surface projection, except that a particle inside the arm whose nearest
+    // exterior point is an outer arm face (facing <= minFacing) goes to the nearest other exterior point instead. With
+    // the exterior hull that is the crease or the arm's torso side, outside the whole body; maxPush is not used.
     struct ArmSideRule {
         int mode = 0;
         std::vector<uint8_t> trunk;
@@ -293,12 +502,58 @@ public:
         float maxPush = 1.0f;     // mode 2: a particle further than this inside the arm is not pushed (it did not just reach that surface)
     };
     // Builds the arm-free query tree used by the rule (no effect on any other query).
-    void enableArmSideQueries() {
-        if (triPart_.empty() || !partTrees_[0].nodes.empty()) return;
-        std::vector<uint32_t> tris;
-        for (size_t t = 0; t < triangleCount(); ++t) if (triPart_[t] != 2 && triPart_[t] != 3) tris.push_back(static_cast<uint32_t>(t));
-        buildTreeOver(partTrees_[0], std::move(tris));
-        refit(partTrees_[0]);
+    void enableArmSideQueries(float outerFacing = -0.6f) {
+        if (triPart_.empty()) return;
+        armOuterFacing_ = outerFacing;
+        if (partTrees_[0].nodes.empty()) {
+            std::vector<uint32_t> tris;
+            for (size_t t = 0; t < triangleCount(); ++t) if (triPart_[t] != 2 && triPart_[t] != 3) tris.push_back(static_cast<uint32_t>(t));
+            buildTreeOver(partTrees_[0], std::move(tris));
+            refit(partTrees_[0]);
+        }
+        if (!armSideQueries_) {
+            // Mode 4: arm triangles by the majority label of their corners (junction band included), and the body
+            // without them, for the facing test.
+            armTri_.assign(triangleCount(), 0);
+            std::vector<uint32_t> rest;
+            for (size_t t = 0; t < triangleCount(); ++t) {
+                const int8_t a = vertexPart_[indices_[3 * t]], b = vertexPart_[indices_[3 * t + 1]], c = vertexPart_[indices_[3 * t + 2]];
+                const int8_t m = (a == b || a == c) ? a : (b == c ? b : 0);
+                armTri_[t] = (m == 2 || m == 3) ? 1 : 0;
+                if (!armTri_[t]) rest.push_back(static_cast<uint32_t>(t));
+            }
+            buildTreeOver(nonArmTree_, std::move(rest));
+            refit(nonArmTree_);
+            armSideQueries_ = true;
+        }
+        updateArmFacing();
+    }
+
+    // Exterior arm triangles facing away from the rest of the body: normal . (direction from the centroid to the nearest
+    // non-arm surface point within 15 cm) <= armOuterFacing_. Per frame, for the end-of-frame pose.
+    void updateArmFacing() {
+        if (!armSideQueries_) return;
+        armOuter_.assign(triangleCount(), 0);
+        for (size_t t = 0; t < triangleCount(); ++t) {
+            if (!armTri_[t] || (!disabled_.empty() && disabled_[t])) continue;
+            const Vec3 a = query_[indices_[3 * t]], b = query_[indices_[3 * t + 1]], c = query_[indices_[3 * t + 2]];
+            const Vec3 centroid = (a + b + c) / 3.0f;
+            const BodyContact h = closestInTree(nonArmTree_, centroid, 0.15f);
+            if (!h.found) continue;
+            const Vec3 to = h.point - centroid;
+            const float l = glm::length(to);
+            const Vec3 n = faceNormal(static_cast<uint32_t>(t));
+            if (l > 1e-6f && glm::dot(n, to) / l <= armOuterFacing_) armOuter_[t] = 1;
+        }
+    }
+    bool triangleArmOuter(uint32_t t) const { return !armOuter_.empty() && armOuter_[t]; }
+    // Signed distance of proxy vertex v (current query pose) to the body without the arms (needs enableArmSideQueries;
+    // +inf if not available or nothing within maxDistance). Used to tell a hand that has room for cloth from one that is
+    // sunk in or pressed against the thigh (SCHOOL_UNIFORM_HAND_SKIRT_CONTACT_FEASIBILITY.md).
+    float clearanceToNonArm(uint32_t v, float maxDistance) const {
+        if (!armSideQueries_ || nonArmTree_.nodes.empty()) return std::numeric_limits<float>::infinity();
+        const BodyContact c = closestInTree(nonArmTree_, query_[v], maxDistance);
+        return c.found ? c.signedDistance : std::numeric_limits<float>::infinity();
     }
 
     ProjectionStats project(std::vector<Vec3>& positions, const std::vector<float>& invMass, float thickness,
@@ -315,13 +570,22 @@ public:
             if (cache && cache->only && !(*cache->only)[i]) continue;
             Vec3& p = positions[i];
             const bool trunk = armSide != nullptr && armSide->mode != 0 && i < armSide->trunk.size() && armSide->trunk[i] && overlapEnabled_;
-            if (trunk && armSide->mode >= 2) projectOntoInnerArmFace(p, thickness, searchRadius, armSide->minFacing, armSide->maxPush, armSide->mode == 3, s, cache, i);
-            // Trunk cloth: the arms are handled below, and the torso under an arm is real surface for it (the overlap mask
-            // describes the hull seen from outside the arm, which this cloth is not).
-            const BodyContact c = trunk ? closestFiltered(p, searchRadius, 0)
-                                        : (cache ? closestFiltered(p, searchRadius, -1, cache->lastTriangle[i]) : closest(p, searchRadius));
-            if (cache && c.found && !trunk) cache->lastTriangle[i] = c.triangle;
-            if (!c.found || c.signedDistance >= thickness) continue;
+            const bool sideKeeping = trunk && armSide->mode == 4;
+            if (trunk && (armSide->mode == 2 || armSide->mode == 3)) projectOntoInnerArmFace(p, thickness, searchRadius, armSide->minFacing, armSide->maxPush, armSide->mode == 3, s, cache, i);
+            // Modes 1-3, trunk cloth: the arms are handled above, and the torso under an arm is real surface for it (the
+            // overlap mask describes the hull seen from outside the arm, which this cloth is not).
+            // Mode 4: the ordinary exterior-surface query; only when it would put a particle that is inside the arm onto
+            // the arm's outer face is the target the nearest exterior point that is not an outer arm face instead (the
+            // crease or the arm's torso side): the cloth leaves the body on the side it came from.
+            BodyContact c = (trunk && !sideKeeping) ? closestFiltered(p, searchRadius, 0)
+                                                    : (cache ? closestFiltered(p, searchRadius, -1, cache->lastTriangle[i]) : closest(p, searchRadius));
+            if (cache && c.found && (!trunk || sideKeeping)) cache->lastTriangle[i] = c.triangle;
+            bool inside = false;
+            if (sideKeeping && c.found && c.signedDistance < 0.0f && triangleArmOuter(c.triangle)) {
+                const BodyContact alt = closestExcludingArmOuter(p, searchRadius);
+                if (alt.found) { c = alt; inside = true; ++s.sideKept; }
+            }
+            if (!c.found || (!inside && c.signedDistance >= thickness)) continue;
             if (cache) cache->corrected[i] = 1;
             const Vec3 corrected = c.point + c.normal * thickness;
             const float magnitude = glm::length(corrected - p);
@@ -333,6 +597,22 @@ public:
                 Vec3 relative = (p - (*prevPositions)[i]) - (bodyNow - bodyBefore);
                 relative -= c.normal * glm::dot(relative, c.normal);
                 p -= relative * std::clamp(friction, 0.0f, 1.0f);
+                s.sumFriction += glm::length(relative) * std::clamp(friction, 0.0f, 1.0f);
+            }
+            // Exterior hull, contact at a crease: the offset along one face's normal can end inside the other part. The
+            // free space at a concave crease is locally the intersection of the two half-spaces outside the faces, so
+            // alternating projections (each to `thickness` from the then-nearest exterior point, along the
+            // closest-point direction) converge into it.
+            if (exteriorHull_ && !creaseTri_.empty() && creaseTri_[c.triangle]) {
+                for (int k = 0; k < 4; ++k) {
+                    const BodyContact h = closestFiltered(p, searchRadius, -1, UINT32_MAX, sideKeeping && !armOuter_.empty() ? &armOuter_ : nullptr);
+                    if (!h.found || h.signedDistance >= thickness * 0.999f) break;
+                    Vec3 dir = p - h.point;
+                    const float l = glm::length(dir);
+                    dir = l > 1e-7f ? dir / l * (h.signedDistance < 0.0f ? -1.0f : 1.0f) : h.normal;
+                    p = h.point + dir * thickness;
+                    ++s.creaseIterations;
+                }
             }
             s.corrected++;
             s.maxCorrection = std::max(s.maxCorrection, magnitude);
@@ -412,8 +692,6 @@ private:
         if (cache) cache->corrected[i] = 1;
     }
 
-    struct Node { Vec3 lo, hi; uint32_t left = 0, right = 0, first = 0, count = 0; };
-    struct Tree { std::vector<uint32_t> order; std::vector<Node> nodes; };
 
     static float boxDistance2(const Node& n, const Vec3& p) {
         const Vec3 d = glm::max(glm::max(n.lo - p, p - n.hi), Vec3(0.0f));
@@ -503,6 +781,18 @@ private:
     std::vector<int8_t> triPart_;     // per proxy triangle: 0 other / junction, 1 torso, 2 left arm, 3 right arm
     std::vector<char> disabled_;      // per proxy triangle: buried inside another part (overlap culling)
     std::vector<char> rim_;           // per proxy triangle: on the open boundary of its part
+    std::vector<int8_t> vertexPart_;  // per proxy vertex: overlap label before junction handling
+    std::vector<int8_t> vertexRegion_; // per proxy vertex: body region (e.g. skinning segment), exterior-hull prefilter
+    bool exteriorHull_ = false;       // winding-number exterior hull instead of the label-based overlap mask
+    bool behindTarget_ = true;
+    bool substepFrictionReference_ = false;   // see setInterpolation (off: legacy behaviour)
+    bool frameStart_ = false;                 // update() ran and no substep interpolation yet
+    std::vector<char> creaseTri_;     // exterior triangles sharing a vertex with a buried one (sign by winding number)
+    bool armSideQueries_ = false;
+    std::vector<char> armTri_;        // per proxy triangle: arm by the majority label of its corners
+    std::vector<char> armOuter_;      // per proxy triangle: exterior arm face turned away from the rest of the body
+    Tree nonArmTree_;                 // every triangle that is not armTri_
+    float armOuterFacing_ = -0.6f;
     bool overlapEnabled_ = false;
     float alpha_ = 1.0f;
     bool moving_ = false;

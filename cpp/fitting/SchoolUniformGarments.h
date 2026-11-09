@@ -31,7 +31,16 @@ struct SchoolUniformConfig {
     float collarHeight = 0.032f;
     float neckHalfWidth = 0.075f, frontNeckDepth = 0.075f;
     int buttons = 5;
-    bool armSideRule = true;           // the skirt and lower bodice stay on the torso side of the arms (SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md)
+    // Body collision (SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md). Legacy: the overlap-mask hull, as every other garment.
+    // ArmSideRule: the 2026-11-08 workaround (mode 2, 30 mm push limit; leaves cloth up to ~45 mm inside the arm), kept
+    // for comparison. Exterior (default): winding-number exterior hull, side-keeping trunk projection (mode 4), two
+    // post-collision seam passes and the substep friction reference.
+    enum class Collision { Legacy = 0, ArmSideRule = 1, Exterior = 2 };
+    Collision collision = Collision::Exterior;
+    // Collision::Exterior only: triangle-level contacts of the hands/forearms with the skirt and lower bodice, and of the
+    // head/neck with the tie (SCHOOL_UNIFORM_TRIANGLE_CONTACT_IMPLEMENTATION.md).
+    bool handContacts = false;      // off: measured to open seams up to 38 mm and to cost 3-4x the step time
+    bool tieHeadContacts = true;    // removes the blade-through-face intersections in Jump (4 -> 0) at ~4% step time
     bool closedPlacket = true;         // true: the front seam is sewn along its length and the buttons are visual; false: sewn only at the buttons, as the blouse
     // Tie.
     bool tie = true;
@@ -56,11 +65,20 @@ class SchoolUniformGarments {
 public:
     static constexpr int kIterations = 12;          // constraint iterations per substep (see build())
     static constexpr float kCollision = 0.008f;   // cloth-body offset (as the blouse)
-    // Arm-side rule (measured sweep in SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md). Bodice particles nearer the armpit than this
-    // keep the ordinary collision, as the sleeves do: partners of a sleeve-cap seam must follow the same rule.
+    // Trunk particles (measured sweep in SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md): the skirt and the bodice more than this
+    // below the armpit. Nearer the armpit they keep the ordinary collision, as the sleeves do: partners of a sleeve-cap
+    // seam must follow the same rule.
     static constexpr float kArmSideBelowArmpit = 0.04f;
+    // Collision::ArmSideRule (legacy workaround, mode 2).
     static constexpr float kArmSideMinFacing = -0.6f;   // arm surfaces facing the torso, or sideways, may push; the far side may not
     static constexpr float kArmSideMaxPush = 0.03f;     // a particle deeper in the arm than this did not just reach that surface
+    // Collision::Exterior (mode 4): arm faces with facing <= 0 (turned away from the rest of the body, or sideways) are
+    // not a way out for trunk cloth inside the arm (sweep in SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md: -0.6 rolled
+    // up, 219.5 mm; 0.0 and above did not).
+    static constexpr float kExteriorOuterFacing = 0.0f;
+    // Triangle contacts: largest displacement of a particle per application (sweep in
+    // SCHOOL_UNIFORM_TRIANGLE_CONTACT_IMPLEMENTATION.md).
+    static constexpr float kHandContactMaxStep = 0.002f;
 
     static SchoolUniformParameters parameters(const BodyLandmarks& L, const std::array<Vec3, kSmplJointCount>& J, const SchoolUniformConfig& c) {
         BlouseStyle st;
@@ -237,19 +255,55 @@ public:
             g.sim.collision.layerPairs = {{0, 1, 0.004f}};
             g.sim.collision.queryRadius = 0.012f;
         }
-        if (c.armSideRule) {
+        if (c.collision != SchoolUniformConfig::Collision::Legacy) {
             float armpitFlat = -1e9f;
             const auto side = g.sewn.edgeVertices.find({size_t(0), BlousePatternGenerator::kFrontSide});
             if (side != g.sewn.edgeVertices.end()) for (uint32_t v : side->second) armpitFlat = std::max(armpitFlat, g.sewn.flatMesh.vertices[v].y);
-            g.sim.armSideMode = 2;
-            g.sim.armSideMinFacing = kArmSideMinFacing;
-            g.sim.armSideMaxPush = kArmSideMaxPush;
+            if (c.collision == SchoolUniformConfig::Collision::ArmSideRule) {
+                g.sim.armSideMode = 2;
+                g.sim.armSideMinFacing = kArmSideMinFacing;
+                g.sim.armSideMaxPush = kArmSideMaxPush;
+            } else {
+                g.sim.armSideMode = 4;
+                g.sim.armSideMinFacing = kExteriorOuterFacing;
+                g.sim.bodyExteriorHull = true;
+                // Armpit pinch on the exterior hull: sewn partners at the underarm point land on the two faces of the
+                // crease; a second sewing re-solve + re-projection pass closes it (measured: Walk 17.5 -> 1.6 mm).
+                g.sim.postCollisionSeamPasses = 2;
+                // Friction against the body's motion over every substep (the legacy reference drags contact cloth
+                // backwards once per frame, which winds the bodice in Spin: SCHOOL_UNIFORM_SPIN_ROOT_CAUSE.md).
+                g.sim.bodyFrictionSubstepReference = true;
+                // Tie (SCHOOL_UNIFORM_TIE_REMAINING_FAILURES.md): the kinematic knot takes part in body contact (it is re-placed from
+                // the frock every substep and then pushed off the neck; measured: knot x neck 8-26 triangle pairs -> 0 in all 11
+                // clips, knot drift <= 9 mm), and tie/frock layer contacts are solved in the constraint iterations (an existing
+                // option of ClothTriangleCollision; measured: Spin's real tie crossings 5 -> 3 with the knot contacts).
+                g.sim.kinematicFollowersInContacts = true;
+                if (p.tie && tie0 < nv) g.sim.collision.layerInIterations = true;
+            }
             g.sim.armSideTrunk.assign(nv, 0);
             for (size_t i = 0; i < tie0; ++i) {
                 const uint32_t panel = g.sewn.vertexPanel[i];
                 const bool bodice = panel <= 2 && g.sewn.flatMesh.vertices[i].y < armpitFlat - kArmSideBelowArmpit;
                 const bool skirtPanel = panel >= 5 && panel <= 7;
                 g.sim.armSideTrunk[i] = (bodice || skirtPanel) ? 1 : 0;
+            }
+            if (c.collision == SchoolUniformConfig::Collision::Exterior) {
+                // Triangle-level contact groups (SCHOOL_UNIFORM_TRIANGLE_CONTACT_IMPLEMENTATION.md), switched by
+                // c.handContacts / c.tieHeadContacts. 0: forearms and hands against the trunk cloth (skirt and lower
+                // bodice); sleeves around the upper arm keep particle projection (the whole arm against all cloth was
+                // measured to open seams by up to 78 mm at 5x the step time). 1: head and neck against the tie.
+                ClothSimSettings::BodyTriangleContactGroup hands, head;
+                hands.enabled = c.handContacts;
+                hands.regions = {static_cast<int8_t>(kLeftElbow), static_cast<int8_t>(kRightElbow), static_cast<int8_t>(kLeftWrist),
+                                 static_cast<int8_t>(kRightWrist), static_cast<int8_t>(kLeftHand), static_cast<int8_t>(kRightHand)};
+                hands.cloth = g.sim.armSideTrunk;
+                hands.maxStep = kHandContactMaxStep;
+                head.enabled = c.tieHeadContacts && tie0 < nv;
+                head.regions = {static_cast<int8_t>(kNeck), static_cast<int8_t>(kHead)};
+                head.cloth.assign(nv, 0);
+                for (size_t i = tie0; i < nv; ++i) head.cloth[i] = 1;
+                head.maxStep = kHandContactMaxStep;
+                g.sim.bodyTriangleGroups = {hands, head};
             }
         }
         addDetails(g, p, buttonY);

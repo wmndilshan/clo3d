@@ -46,6 +46,12 @@ public:
     using Tri = std::array<uint32_t, 3>;
     float epsilon = 0.001f;   // 1 mm: sides closer than this are ambiguous
     float cosLimit = 0.3f;    // face normal vs outward reference agreement below this: ambiguous
+    // Side at an edge or vertex closest point (region 1-6). false (default, the original definition): the normal of the
+    // one triangle the search found. true: the pseudo-normal (Baerentzen & Aanaes), the sum of the outward-oriented normals
+    // of the triangles sharing that edge, angle-weighted at a vertex. A particle beside a fold of the inner layer has its
+    // closest point on the fold's crest edge; the crest's far face can then put it "behind" a surface it is in front of
+    // (measured on the school uniform tie: SCHOOL_UNIFORM_TIE_REMAINING_FAILURES.md; test_layer_penetration_classifier).
+    bool pseudoNormals = false;
 
     // triangles: the inner layer's triangles; boundaryVertex: per particle index, 1 on open boundaries; boundary edges
     // are derived from the triangle list (edges used by one triangle), sewn seams must be merged by the caller (pass
@@ -53,10 +59,27 @@ public:
     void setup(const std::vector<Tri>& triangles, std::vector<std::pair<uint32_t, uint32_t>> seamEdges = {}) {
         tris_ = triangles;
         edgeUse_.clear();
-        for (const Tri& t : tris_) for (int k = 0; k < 3; ++k) edgeUse_[key(t[k], t[(k + 1) % 3])]++;
+        edgeTris_.clear();
+        vertexTris_.clear();
+        for (uint32_t ti = 0; ti < tris_.size(); ++ti) {
+            const Tri& t = tris_[ti];
+            for (int k = 0; k < 3; ++k) {
+                edgeUse_[key(t[k], t[(k + 1) % 3])]++;
+                edgeTris_[key(t[k], t[(k + 1) % 3])].push_back(ti);
+                vertexTris_[t[k]].push_back(ti);
+            }
+        }
         for (const auto& e : seamEdges) edgeUse_[key(e.first, e.second)] += 2;   // sewn: interior
         boundaryVertex_.clear();
         for (const auto& [k, n] : edgeUse_) if (n == 1) { boundaryVertex_[k >> 32] = 1; boundaryVertex_[k & 0xffffffffu] = 1; }
+    }
+    // Number of layer triangles crossed by the segment a -> b. With b the particle's nearest body point: a particle behind
+    // the layer (on the body side) crosses none (or an even number, through a fold); one in front crosses an odd number.
+    // A geometric side test that does not depend on any normal (SCHOOL_UNIFORM_TIE_REMAINING_FAILURES.md).
+    int layersBetween(const Vec3& a, const Vec3& b, const std::vector<Vec3>& P) const {
+        int n = 0;
+        for (const Tri& t : tris_) if (clothcollision::segmentTriangle(a, b, P[t[0]], P[t[1]], P[t[2]]) >= 0.0f) ++n;
+        return n;
     }
     // Vertices merged by sewing are interior even if each panel's edge is open on its own.
     void markInterior(const std::vector<uint32_t>& verts) { for (uint32_t v : verts) boundaryVertex_.erase(v); }
@@ -81,6 +104,36 @@ public:
         n /= nl;
         const Vec3 ref = outward(c.closest);
         if (glm::dot(n, ref) < 0.0f) n = -n;
+        if (pseudoNormals && c.region >= 1) {
+            // Outward-oriented normal of triangle ti, weighted (vertex: by its angle at vertex v).
+            const auto oriented = [&](uint32_t ti) {
+                const Tri& q = tris_[ti];
+                Vec3 m = glm::cross(P[q[1]] - P[q[0]], P[q[2]] - P[q[0]]);
+                const float ml = glm::length(m);
+                if (ml < 1e-20f) return Vec3(0.0f);
+                m /= ml;
+                return glm::dot(m, ref) < 0.0f ? -m : m;
+            };
+            Vec3 sum(0.0f);
+            if (c.region <= 3) {
+                const auto it = edgeTris_.find(key(tr[c.region - 1], tr[c.region % 3]));
+                if (it != edgeTris_.end()) for (uint32_t ti : it->second) sum += oriented(ti);
+            } else {
+                const uint32_t v = tr[c.region - 4];
+                const auto it = vertexTris_.find(v);
+                if (it != vertexTris_.end())
+                    for (uint32_t ti : it->second) {
+                        const Tri& q = tris_[ti];
+                        const int k = q[0] == v ? 0 : (q[1] == v ? 1 : 2);
+                        const Vec3 e1 = P[q[(k + 1) % 3]] - P[v], e2 = P[q[(k + 2) % 3]] - P[v];
+                        const float l1 = glm::length(e1), l2 = glm::length(e2);
+                        if (l1 < 1e-12f || l2 < 1e-12f) continue;
+                        sum += oriented(ti) * std::acos(std::clamp(glm::dot(e1, e2) / (l1 * l2), -1.0f, 1.0f));
+                    }
+            }
+            const float sl = glm::length(sum);
+            if (sl > 1e-12f) n = sum / sl;
+        }
         c.normal = n;
         c.normalAgreement = glm::length(ref) > 1e-12f ? glm::dot(n, glm::normalize(ref)) : 0.0f;
         c.signedDistance = glm::dot(p - c.closest, n);
@@ -103,6 +156,8 @@ public:
 private:
     static uint64_t key(uint32_t a, uint32_t b) { if (a > b) std::swap(a, b); return (static_cast<uint64_t>(a) << 32) | b; }
     std::vector<Tri> tris_;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> edgeTris_;    // pseudo-normals: triangles of each edge
+    std::unordered_map<uint32_t, std::vector<uint32_t>> vertexTris_;  // and of each vertex
     std::unordered_map<uint64_t, int> edgeUse_;
     std::unordered_map<uint32_t, uint8_t> boundaryVertex_;
 };

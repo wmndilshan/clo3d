@@ -53,6 +53,12 @@ Documents are kept where they were written, and historical reports are retained 
 - [engineering/SCHOOL_UNIFORM_MOTION_VALIDATION.md](engineering/SCHOOL_UNIFORM_MOTION_VALIDATION.md)
 - [engineering/SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md](engineering/SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md)
 - [engineering/SCHOOL_UNIFORM_ARM_SKIRT_COLLISION.md](engineering/SCHOOL_UNIFORM_ARM_SKIRT_COLLISION.md)
+- [engineering/SCHOOL_UNIFORM_COLLISION_BASELINE.md](engineering/SCHOOL_UNIFORM_COLLISION_BASELINE.md)
+- [engineering/SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md](engineering/SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md)
+- [engineering/SCHOOL_UNIFORM_TRIANGLE_CONTACT_IMPLEMENTATION.md](engineering/SCHOOL_UNIFORM_TRIANGLE_CONTACT_IMPLEMENTATION.md)
+- [engineering/SCHOOL_UNIFORM_SPIN_ROOT_CAUSE.md](engineering/SCHOOL_UNIFORM_SPIN_ROOT_CAUSE.md)
+- [engineering/SCHOOL_UNIFORM_TIE_HEAD_COLLISION.md](engineering/SCHOOL_UNIFORM_TIE_HEAD_COLLISION.md)
+- [engineering/SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md](engineering/SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md)
 - [engineering/SAREE_BLOUSE_TRUE_CROSSING_ANALYSIS.md](engineering/SAREE_BLOUSE_TRUE_CROSSING_ANALYSIS.md)
 - [engineering/BLOUSE_COLLISION_GEOMETRY.md](engineering/BLOUSE_COLLISION_GEOMETRY.md)
 - [engineering/GPU_RELIABILITY_STATUS.md](engineering/GPU_RELIABILITY_STATUS.md)
@@ -104,7 +110,7 @@ Documents are kept where they were written, and historical reports are retained 
 - [engineering/FULL_REGRESSION_STATUS.md](engineering/FULL_REGRESSION_STATUS.md)
 - [engineering/FINAL_REGRESSION_REPORT.md](engineering/FINAL_REGRESSION_REPORT.md)
 - [engineering/INTEGRATION_AND_TEST_REPORT.md](engineering/INTEGRATION_AND_TEST_REPORT.md)
-- Screenshots: [engineering/images/](engineering/images/) (56 real application captures and one generated pattern layout at the top level, plus 88 school uniform motion-review captures in `school_uniform_motion_review/`)
+- Screenshots: [engineering/images/](engineering/images/) (56 real application captures and one generated pattern layout at the top level, plus 88 school uniform motion-review captures of the earlier arm-side configuration in `school_uniform_motion_review/` and 83 of the current exterior collision in `school_uniform_motion_review_v2/`)
 
 ## Implementation reports and research history
 - [engineering/SAREE_FINAL_IMPLEMENTATION_REPORT.md](engineering/SAREE_FINAL_IMPLEMENTATION_REPORT.md)

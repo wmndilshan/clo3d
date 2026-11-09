@@ -67,6 +67,7 @@ public:
         back.curvature = std::max(0.0f, (armBack - back.zCenter) / (p.armpitX * p.armpitX));
         g.sewn = SewnGarmentBuilder::build(g.pattern, {front, back}, spacing);
         g.sim.postCollisionSeamPasses = 1;
+        g.sim.bodyFrictionSubstepReference = true;   // enabled: 11/11 Accurate within, none worse (GARMENT_BODY_FRICTION_ROLLOUT.md)
         return g;
     }
 
@@ -117,6 +118,7 @@ public:
         g.sewn = SewnGarmentBuilder::build(g.pattern, {front, back, sleeve(kLeftShoulder, kLeftElbow, 1.0f),
                                                        sleeve(kRightShoulder, kRightElbow, -1.0f)}, spacing);
         g.sim.postCollisionSeamPasses = 1;
+        g.sim.bodyFrictionSubstepReference = false;  // stays off: Interactive Spin and Pop hits went out of limits (GARMENT_BODY_FRICTION_ROLLOUT.md)
         g.fitPoseClip = MotionController::kAPoseClip;
         return g;
     }
@@ -155,6 +157,7 @@ public:
         };
         g.sewn = SewnGarmentBuilder::build(g.pattern, {panel(false), panel(true)}, spacing);
         g.fit.bandEdges = {"Waist"};
+        g.sim.bodyFrictionSubstepReference = false;  // stays off: Interactive Dance step went out of limits (GARMENT_BODY_FRICTION_ROLLOUT.md)
         return g;
     }
 
@@ -180,6 +183,7 @@ public:
         back.yOffset = waistY;
         g.sewn = SewnGarmentBuilder::build(g.pattern, {front, back}, spacing);
         g.fit.bandEdges = {"Waist"};
+        g.sim.bodyFrictionSubstepReference = false;  // stays off: Dance turn seam gap 3.4 -> 16.7 mm, p95 worse on 3 clips (GARMENT_BODY_FRICTION_ROLLOUT.md)
         return g;
     }
 };

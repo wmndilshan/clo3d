@@ -9,7 +9,9 @@
 // 42 free particles, so a single crossing particle (2.4%) already exceeds the 2% limit. Each listed clip waives ONLY the
 // crossing limit and holds it at a regression ceiling (kCrossingCeiling, 10%); the limit itself is unchanged and is NOT
 // met on these clips. Everything else stays gated.
-// This test is expected to fail: current failures are listed in SCHOOL_UNIFORM_MOTION_VALIDATION.md. The ceiling and limits
+// Current results and any failures: SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md. Tie crossings are confirmed by layer parity
+// (SchoolUniformHarness.h, SCHOOL_UNIFORM_TIE_REMAINING_FAILURES.md); the classifier's own count is printed as
+// crossing_unconfirmed. Knot x neck and blade x face intersections are gated strictly. The ceiling and limits
 // are left as they are: these are open defects, not values to re-baseline.
 // Interactive (4 substeps) is reported, not gated (as the other motion tests).
 #include "SchoolUniformHarness.h"
@@ -46,8 +48,8 @@ int main(int argc, char** argv) {
     config.tie = withTie;
     const AvatarGarment g = SchoolUniformGarments::build(body.landmarks, aPose.evaluation().jointPositions, config);
     CLO3D_CHECK(g.sewn.warnings.empty() && g.sewn.missingBoundarySegments == 0);
-    // Worst-frame crossing particles of 42, Accurate: Walk 1, Jump 1, Squat 1, Spin 6, Dance step 1, Dance mandiya 2,
-    // Dance turn 2, Moonwalk 1, Pop hits 2, Pose point 1. Toe stand: none (not listed).
+    // Worst-frame crossing particles of 42, Accurate, exterior collision (2026-11-08): Walk 3, Jump 2, Squat 4, Spin 4,
+    // Dance step 3, Dance mandiya 4, Dance turn 1, Moonwalk 3, Pop hits 2, Pose point 1. Toe stand: 1 (not listed: fails).
     const std::vector<std::string> known = {"Walk", "Jump", "Squat", "Spin", "Dance step", "Dance mandiya", "Dance turn", "Moonwalk", "Pop hits", "Pose point"};
 
     DeformableBodyCollider collider;
@@ -106,7 +108,7 @@ int main(int argc, char** argv) {
             ArmClothIntersector skirtHit, bodiceHit;
             skirtHit.setCloth(skirtTriangles);
             bodiceHit.setCloth(bodiceTriangles);
-            bool hitReady = false;
+            bool hitReady = false, headReady = false;
             int skirtFrames = 0, bodiceFrames = 0;
             ArmClothIntersection skirtWorst, bodiceWorst;
             float skirtWorstTime = 0.0f;
@@ -120,6 +122,7 @@ int main(int argc, char** argv) {
                 worst.sleeveGap = std::max(worst.sleeveGap, f.sleeveGap);
                 worst.collarGap = std::max(worst.collarGap, f.collarGap);
                 worst.otherGap = std::max(worst.otherGap, f.otherGap);
+                if (!headReady) { tie.setHead(c, body.rig.vertexSegment, g.sewn); headReady = true; }
                 tie.frame(sim, c, m.evaluation().jointPositions, t);
                 const float rise = waistAlongTorso(sim.solver().positions, m.evaluation().jointPositions) - waistFitted;
                 if (rise > maxWaistRise) { maxWaistRise = rise; maxWaistRiseTime = t; }
@@ -152,6 +155,12 @@ int main(int argc, char** argv) {
             TieLimits tieGate = tieLimits;
             if (isKnown) tieGate.crossingFraction = kCrossingCeiling;   // only the named metric, up to the ceiling
             if (!r.within(limits) || !tr.within(tieGate)) { ++failures; std::printf("FAIL %s %s\n", tag.c_str(), clip.name.c_str()); }
+            // Tie against the head (SCHOOL_UNIFORM_TIE_REMAINING_FAILURES.md): no knot x neck and no blade x face triangle
+            // intersection in any frame, strict (no waiver).
+            if (withTie && tr.headMeasured && (tr.maxHeadPairsByKind[3] != 0 || tr.maxHeadPairsByKind[0] != 0)) {
+                ++failures;
+                std::printf("FAIL %s %s: tie/head intersection (knot x neck %zu, blade x face %zu pairs)\n", tag.c_str(), clip.name.c_str(), tr.maxHeadPairsByKind[3], tr.maxHeadPairsByKind[0]);
+            }
             if (isKnown && tieOk) std::printf("NOTE %s %s is within the tie limit now: remove it from the known list\n", tag.c_str(), clip.name.c_str());
         }
     }

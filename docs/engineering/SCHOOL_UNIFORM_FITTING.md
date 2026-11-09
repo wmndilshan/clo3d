@@ -71,6 +71,7 @@ The hem pucker was first treated as a defect. A gathered seam does draw its edge
 
 - **The fit is good; motion is not.** A clean fit says nothing about the roll-up and other failures in `SCHOOL_UNIFORM_MOTION_VALIDATION.md`.
 - **The arm-side rule** (`SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md`) is active during the fit as well. The fit results are the same to the printed precision with it on and off: gap 0.044 mm, p95 7.95%, 0 of 3,796 inside the body.
+- **The exterior collision (default since the second 2026-11-08 phase) changes the fit.** It is the second post-collision seam pass that does it (`SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md`, section 6): worst gap 0.002 mm, stretch p95 **9.29%** (was 7.95%), 0 of 3,796 inside the body. With one seam pass it is 0.044 mm and 7.88%. p95 stays under this test's 10%, with less margin. The tables above are from the earlier configuration.
 
 - The bodice hem edge is at about 1.5× rest length after the fit, which is part of the reported stretch.
 - The collar panels and the bodice neck row carry high fitted stretch, inherited from the blouse neckline shaping.

@@ -19,6 +19,21 @@
 //   --arm-side-facing F    ClothSimSettings::armSideMinFacing
 //   --arm-side-maxpush M   ClothSimSettings::armSideMaxPush (overrides the garment's own setting)
 //   --no-overlap           motion collider without overlap culling (the fit keeps it)
+//   --collision legacy|arm-side|exterior   SchoolUniformConfig::collision (default: the garment's, exterior)
+//   --exterior / --no-exterior   ClothSimSettings::bodyExteriorHull on / off (fit and motion)
+//   --no-behind            exterior hull without the behind-face retarget (diagnostic)
+//   --seam-passes N        ClothSimSettings::postCollisionSeamPasses
+//   --friction-ref 0|1     ClothSimSettings::bodyFrictionSubstepReference
+//   --tri-contacts 0|1     SchoolUniformConfig::handContacts (forearm/hand vs trunk cloth)
+//   --tie-head 0|1         SchoolUniformConfig::tieHeadContacts (head/neck vs tie)
+//   --tie-trace            print every tie crossing particle per frame (TIECROSS, TIECMP)
+//   --tie-pseudo 0|1       TieMonitor::pseudoNormals (classifier side at edges/vertices)
+//   --knot-contacts 0|1    ClothSimSettings::kinematicFollowersInContacts (tie knot in body contact)
+//   --layer-iter 0|1       ClothSimSettings::collision.layerInIterations (tie/frock layer contacts in the iterations)
+//   --tri-maxstep M        maxStep of every triangle contact group (metres)
+//   --tri-clearance M      hand group: minBodyClearance (metres)
+//   --tri-passes N         every group: full-solve passes per substep
+//   (always) REFERENCE line: penetration by winding number against the exterior hull, the same for every mode
 //   --hem-length M         SchoolUniformConfig::skirtLength
 //   --dump-frames a,b,c    write particle positions of these frames to <out>.frameN.csv
 //
@@ -78,6 +93,16 @@ int main(int argc, char** argv) {
     int armSide = -1;   // -1: the garment's own setting
     std::string armSidePanels = "both";
     float armSideBelow = 0.0f, armSideFacing = 0.0f, armSideMaxPush = -1.0f;
+    int exterior = -1;   // -1: the garment's own setting
+    bool noBehind = false;
+    int seamPasses = -1;
+    int frictionRef = -1;
+    float triMaxStep = -1.0f, triClearance = -1.0f;
+    int triPasses = -1;
+    bool tieTrace = false;
+    int knotContacts = -1;
+    int layerIter = -1;
+    int tiePseudo = -1;   // -1: the harness default
     std::set<int> dump, excludeSegments;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -87,12 +112,33 @@ int main(int argc, char** argv) {
         else if (a == "--out") outPath = next();
         else if (a == "--notie") config.tie = false;
         else if (a == "--open-placket") config.closedPlacket = false;
+        else if (a == "--collision") {
+            const std::string m = next();
+            if (m == "legacy") config.collision = SchoolUniformConfig::Collision::Legacy;
+            else if (m == "arm-side") config.collision = SchoolUniformConfig::Collision::ArmSideRule;
+            else if (m == "exterior") config.collision = SchoolUniformConfig::Collision::Exterior;
+            else { std::printf("unknown --collision %s\n", m.c_str()); return 2; }
+        }
         else if (a == "--cut-waist") cutWaist = true;
         else if (a == "--cut-armscye") cutArmscye = true;
         else if (a == "--friction") friction = std::stof(next());
         else if (a == "--exclude-legs") excludeLegs = true;
         else if (a == "--exclude-arms") excludeArms = true;
         else if (a == "--no-overlap") noOverlap = true;
+        else if (a == "--exterior") exterior = 1;
+        else if (a == "--no-exterior") exterior = 0;
+        else if (a == "--no-behind") noBehind = true;
+        else if (a == "--seam-passes") seamPasses = std::stoi(next());
+        else if (a == "--friction-ref") frictionRef = std::stoi(next());
+        else if (a == "--tri-contacts") config.handContacts = std::stoi(next()) == 1;
+        else if (a == "--tie-head") config.tieHeadContacts = std::stoi(next()) == 1;
+        else if (a == "--tie-trace") tieTrace = true;
+        else if (a == "--knot-contacts") knotContacts = std::stoi(next());
+        else if (a == "--layer-iter") layerIter = std::stoi(next());
+        else if (a == "--tie-pseudo") tiePseudo = std::stoi(next()) == 1;
+        else if (a == "--tri-maxstep") triMaxStep = std::stof(next());
+        else if (a == "--tri-clearance") triClearance = std::stof(next());
+        else if (a == "--tri-passes") triPasses = std::stoi(next());
         else if (a == "--arm-side") armSide = std::stoi(next());
         else if (a == "--arm-side-panels") armSidePanels = next();
         else if (a == "--arm-side-below") armSideBelow = std::stof(next());
@@ -118,6 +164,15 @@ int main(int argc, char** argv) {
     AvatarGarment g = SchoolUniformGarments::build(body.landmarks, J0, config);
     CLO3D_CHECK(g.sewn.warnings.empty() && g.sewn.missingBoundarySegments == 0);
     if (friction >= 0.0f) g.sim.friction = friction;
+    if (exterior >= 0) g.sim.bodyExteriorHull = exterior == 1;
+    if (noBehind) g.sim.bodyExteriorBehindTarget = false;
+    if (seamPasses >= 0) g.sim.postCollisionSeamPasses = seamPasses;
+    if (frictionRef >= 0) g.sim.bodyFrictionSubstepReference = frictionRef == 1;
+    if (triMaxStep >= 0.0f) for (auto& grp : g.sim.bodyTriangleGroups) grp.maxStep = triMaxStep;
+    if (triClearance >= 0.0f && !g.sim.bodyTriangleGroups.empty()) g.sim.bodyTriangleGroups[0].minBodyClearance = triClearance;
+    if (triPasses >= 0) for (auto& grp : g.sim.bodyTriangleGroups) grp.passes = triPasses;
+    if (knotContacts >= 0) g.sim.kinematicFollowersInContacts = knotContacts == 1;
+    if (layerIter >= 0) g.sim.collision.layerInIterations = layerIter == 1;
     if (armSideMaxPush >= 0.0f) g.sim.armSideMaxPush = armSideMaxPush;
     if (armSide == 0) {
         g.sim.armSideMode = 0;
@@ -223,7 +278,7 @@ int main(int argc, char** argv) {
     std::ofstream csv(outPath);
     csv << "frame,t,pelvis_y,neck_y,pelvis_speed,torso_up_y,lwrist_along,rwrist_along,lknee_x,rknee_x,knee_span,"
            "waist_rise,waist_f,waist_b,waist_l,waist_r,bodice_rise,shoulder_rise,collar_rise,hem_rise,skirt_span,"
-           "sleeve_hem_l,sleeve_hem_r,bodice_yaw_deg,waist_world_y,"
+           "sleeve_hem_l,sleeve_hem_r,bodice_yaw_deg,torso_heading_deg,friction_sum_mm,waist_world_y,"
            "waist_vel_up,bodice_vel_up,hem_vel_up,sleeve_vel_up,"
            "bodice_torso,bodice_arm,bodice_leg,sleeve_torso,sleeve_arm,sleeve_leg,skirt_torso,skirt_arm,skirt_leg,collar_torso,collar_other,"
            "abd_l,abd_r,elbow_l_rel,elbow_r_rel,hand_l_rel,hand_r_rel,outside_arm_bodice,outside_arm_skirt,outside_forearm_skirt,waist_outside_arm,"
@@ -379,7 +434,7 @@ int main(int argc, char** argv) {
             << (along(centreOf(waistR, P), J) - wR0) * mm << ',' << bo * mm << ',' << (along(centreOf(shoulder, P), J) - sh0) * mm << ',' << (along(centreOf(collar, P), J) - col0) * mm << ','
             << he * mm << ',' << glm::length(centreOf(waistAll, P) - centreOf(hem, P)) * mm << ','
             << (sleeveAlong(centreOf(sleeveHemL, P), J[kLeftShoulder], J[kLeftElbow]) - slL0) * mm << ',' << (sleeveAlong(centreOf(sleeveHemR, P), J[kRightShoulder], J[kRightElbow]) - slR0) * mm << ','
-            << yaw << ',' << centreOf(waistAll, P).y * mm << ','
+            << yaw << ',' << glm::degrees(std::atan2(F.forward.x, F.forward.z)) << ',' << sim.lastFrameProjection().sumFriction * mm << ',' << centreOf(waistAll, P).y * mm << ','
             << (wA - prevWaist) / dtf * mm << ',' << (bo - prevBodice) / dtf * mm << ',' << (he - prevHem) / dtf * mm << ',' << (sl - prevSleeve) / dtf * mm << ','
             << cBo[kPartTorso] << ',' << cBo[kPartArm] << ',' << cBo[kPartLeg] << ',' << cSl[kPartTorso] << ',' << cSl[kPartArm] << ',' << cSl[kPartLeg] << ','
             << cSk[kPartTorso] << ',' << cSk[kPartArm] << ',' << cSk[kPartLeg] << ',' << cCo[kPartTorso] << ',' << cCo[kPartOther] << ','
@@ -402,8 +457,108 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < P.size(); ++i) d << i << ',' << g.sewn.vertexPanel[i] << ',' << P[i].x << ',' << P[i].y << ',' << P[i].z << '\n';
         }
     };
+    // Reference penetration, the same for every collider mode: inside = winding number of the posed body >= 1 (exact for
+    // the closed SMPL mesh), depth = distance to the body's exterior surface (winding-number hull). Arm/other split by
+    // the body part of the nearest exterior triangle.
+    DeformableBodyCollider refCol;
+    CLO3D_CHECK(buildBodyCollider(refCol, motionBody, true));
+    refCol.setExteriorHull(true);
+    GarmentMesh refPosed = motionBody.renderMesh;
+    size_t degenerateWorst = 0, triVF = 0, triEE = 0; float triMax = 0.0f;
+    size_t refWorst = 0; float refDepth = 0.0f, refDepthArm = 0.0f, refDepthOther = 0.0f, refDepthTime = 0.0f; size_t sideKept = 0;
+    // Hand feasibility (SCHOOL_UNIFORM_HAND_SKIRT_CONTACT_FEASIBILITY.md): per frame, the hands' clearance to the rest of the
+    // body (torso, legs, head: every non-arm triangle), as the signed distance of the nearest hand vertex (< 0: the hand is
+    // inside the body). Printed as HANDCLEAR lines, joined with the CSV's arm_skirt columns by frame.
+    DeformableBodyCollider nonArmCol;
+    std::vector<uint32_t> handVerts;
+    {
+        const size_t nt = motionBody.renderMesh.indices.size() / 3;
+        std::vector<char> inc(nt, 0);
+        for (size_t t = 0; t < nt; ++t) inc[t] = partOfSegment(motionBody.rig.vertexSegment[motionBody.renderMesh.indices[3 * t]]) != kPartArm;
+        CLO3D_CHECK(nonArmCol.build(motionBody.renderMesh, inc));
+        for (uint32_t v = 0; v < motionBody.renderMesh.vertices.size(); ++v) {
+            const int s = motionBody.rig.vertexSegment[v];
+            if (s == kLeftWrist || s == kRightWrist || s == kLeftHand || s == kRightHand) handVerts.push_back(v);
+        }
+    }
+    int handFrame = 0;
+    const auto userFrame = opt.onFrame;
+    TieMonitor tieMon;
+    if (tiePseudo >= 0) tieMon.pseudoNormals = tiePseudo == 1;
+    tieMon.init(g.sewn, fitted);
+    tieMon.trace = tieTrace;
+    bool tieHead = false;
+    opt.onFrame = [&](const GarmentSimulation& sim, const DeformableBodyCollider& col, const MotionController& m, float t) {
+        userFrame(sim, col, m, t);
+        if (!tieHead) { tieMon.setHead(col, motionBody.rig.vertexSegment, g.sewn); tieHead = true; }
+        tieMon.frame(sim, col, m.evaluation().jointPositions, t);
+        m.deformMesh(motionBody.renderMesh, refPosed);
+        refCol.update(refPosed.vertices);
+        refCol.snapToCurrent();
+        {
+            nonArmCol.update(refPosed.vertices);
+            nonArmCol.snapToCurrent();
+            float clearance = 1e9f;
+            for (uint32_t v : handVerts) {
+                const BodyContact c = nonArmCol.closest(refPosed.vertices[v], 0.3f);
+                if (c.found) clearance = std::min(clearance, c.signedDistance);
+            }
+            std::printf("HANDCLEAR frame=%d t=%.3f hand_body_clearance_mm=%.2f\n", ++handFrame, t, clearance * 1000.0f);
+        }
+        const auto& P = sim.solver().positions;
+        const auto& w = sim.solver().invMass;
+        static bool reportedNonFinite = false;
+        static std::vector<Vec3> lastFinite;
+        if (!reportedNonFinite) {
+            for (size_t i = 0; i < P.size(); ++i)
+                if (!std::isfinite(P[i].x) || !std::isfinite(P[i].y) || !std::isfinite(P[i].z)) {
+                    reportedNonFinite = true;
+                    const Vec3 q = i < lastFinite.size() ? lastFinite[i] : Vec3(0.0f);
+                    const BodyContact c = refCol.closest(q);
+                    std::printf("NONFINITE t=%.3f first_particle=%zu panel=%u invmass=%g last=(%.4f %.4f %.4f) last_sd_mm=%.2f last_inside=%d\n", t, i, g.sewn.vertexPanel[i], w[i], q.x, q.y, q.z,
+                                c.signedDistance * 1000.0f, refCol.insideBody(q) ? 1 : 0);
+                    break;
+                }
+            if (!reportedNonFinite) lastFinite = P;
+        }
+        size_t inside = 0;
+        for (size_t i = 0; i < P.size(); ++i) {
+            if (w[i] <= 0.0f || !std::isfinite(P[i].x)) continue;
+            if (!refCol.insideBody(P[i])) continue;
+            ++inside;
+            const BodyContact c = refCol.closest(P[i]);
+            const float d = c.found ? std::abs(c.signedDistance) : 0.0f;
+            if (d > refDepth) {
+                refDepth = d; refDepthTime = t;
+                const BodyContact s = col.closest(P[i]);
+                std::printf("DEEPEST t=%.3f i=%zu panel=%u ref_depth_mm=%.2f ref_tri=%u ref_crease=%d ref_normal_dot_dir=%.2f sim_sd_mm=%.2f sim_tri=%u sim_crease=%d sim_culled=%d seg=%d\n", t, i,
+                            g.sewn.vertexPanel[i], d * 1000.0f, c.triangle, refCol.triangleOnCrease(c.triangle) ? 1 : 0,
+                            glm::dot(c.normal, glm::normalize(P[i] - c.point)), s.signedDistance * 1000.0f, s.triangle, col.triangleOnCrease(s.triangle) ? 1 : 0,
+                            col.triangleCulled(s.triangle) ? 1 : 0, motionBody.rig.vertexSegment[refCol.triangleRenderVertex(c.triangle, 0)]);
+            }
+            const bool arm = c.found && partOfSegment(motionBody.rig.vertexSegment[refCol.triangleRenderVertex(c.triangle, 0)]) == kPartArm;
+            (arm ? refDepthArm : refDepthOther) = std::max(arm ? refDepthArm : refDepthOther, d);
+        }
+        refWorst = std::max(refWorst, inside);
+        // Collapsed cloth triangles (area below 0.1 mm^2; the rest area is about 100 mm^2 or more).
+        {
+            const auto& I = g.sewn.flatMesh.indices;
+            size_t tiny = 0;
+            for (size_t k = 0; k + 2 < I.size(); k += 3) {
+                const float a = 0.5f * glm::length(glm::cross(P[I[k + 1]] - P[I[k]], P[I[k + 2]] - P[I[k]]));
+                if (!(a >= 1e-7f)) ++tiny;
+            }
+            degenerateWorst = std::max(degenerateWorst, tiny);
+        }
+        sideKept += sim.lastFrameProjection().sideKept;
+        triVF += sim.lastFrameTriangleContacts().vertexFace; triEE += sim.lastFrameTriangleContacts().edgeEdge;
+        triMax = std::max(triMax, sim.lastFrameTriangleContacts().maxCorrection);
+    };
     const MotionClothResult r = run(motionBody, fitted, *clip, opt);
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
+    printTie("diag", clip->name, tieMon.result(), tieMon.result().within(TieLimits{}));
+    std::printf("REFERENCE clip=\"%s\" inside_worst=%zu depth_mm=%.2f@%.2fs depth_arm_mm=%.2f depth_other_mm=%.2f side_kept=%zu exterior=%d arm_side=%d degenerate_tris_worst=%zu tri_vertex_face=%zu tri_edge_edge=%zu tri_max_correction_mm=%.2f\n",
+                clip->name.c_str(), refWorst, refDepth * 1000.0f, refDepthTime, refDepthArm * 1000.0f, refDepthOther * 1000.0f, sideKept, g.sim.bodyExteriorHull ? 1 : 0, g.sim.armSideMode, degenerateWorst, triVF, triEE, triMax * 1000.0f);
     std::printf("RESULT clip=\"%s\" mode=%s frames=%d finite=%d nonfinite=%zu penetrating=%zu/%zu depth_mm=%.2f gap_mm=%.2f@%.2fs p95=%.3f max=%.2f speed=%.2f step_ms=%.1f wall_s=%.0f\n",
                 clip->name.c_str(), mode.c_str(), r.frames, r.finite, r.nonFiniteParticles, r.worstPenetrating, r.particles, r.worstDepth * 1000.0f, r.worstGap * 1000.0f, r.worstGapTime,
                 r.worstP95, r.worstMax, r.maxSpeed, r.stepMs, wall);

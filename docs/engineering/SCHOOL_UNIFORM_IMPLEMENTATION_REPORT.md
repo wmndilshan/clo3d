@@ -1,8 +1,44 @@
 # School Uniform Implementation Report
 
-Status on 2026-11-08. A Sri Lankan-*style* white school frock with a gathered skirt and a separate tie, built through the real pattern, sewing, fitting, XPBD and rendering pipeline. It is not an official specification: school uniforms differ, and colours and the tie are configuration.
+A Sri Lankan-*style* white school frock with a gathered skirt and a separate tie, built through the real pattern, sewing, fitting, XPBD and rendering pipeline. It is not an official specification: school uniforms differ, and colours and the tie are configuration.
 
-## Status
+## Current status (2026-11-08, second phase: collision architecture)
+
+**Improved but not motion-ready.** The collision architecture was replaced, and Spin's winding was found and fixed. `test_school_uniform_motion_cloth` now fails on **1 of 22 runs**: Accurate Toe stand, 1 tie particle crossing of 42, not waived. It failed on 9 before. `test_school_uniform_rollup` passes. Full CTest: 56 of 57 passed.
+
+| Area | Before this phase | Now |
+|---|---|---|
+| Body collision | Legacy overlap hull + arm-side workaround (mode 2, 30 mm push limit) | Winding-number exterior hull + side-keeping projection (mode 4). The old modes are kept for comparison |
+| Cloth inside the body (reference, Accurate) | 36-52 mm on every clip, in both modes | at most 8.8 mm |
+| Mandiya roll-up | 224 mm (legacy) / 38.5 mm with 45.7 mm of cloth in the arm | 34.4 mm, 2.9 mm inside |
+| Spin | 108.6-131.6 mm, bodice wound 143-170° | 43.0 mm, yaw at most 26-27°. **Cause: friction reference error** |
+| Seam gaps | Moonwalk 18.1 mm (legacy) | at most 2.2 mm Accurate, 2.15 mm Interactive |
+| Tie | Blade through the face in Jump (arm-side mode) | No blade-face intersection; knot × neck remains |
+| Hands in skirt | 211/292 frames in Walk (arm-side) | 89/292; triangle response built, off |
+| Tie crossing | Within the ceiling on 10 clips | Within the ceiling on all waived clips; **Toe stand 2.4%, unwaived, fails** |
+| Step time, Accurate | 380-480 ms | 504-603 ms |
+
+Documents for this phase:
+
+- `SCHOOL_UNIFORM_COLLISION_BASELINE.md`
+- `SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md`
+- `SCHOOL_UNIFORM_TRIANGLE_CONTACT_IMPLEMENTATION.md`
+- `SCHOOL_UNIFORM_SPIN_ROOT_CAUSE.md`
+- `SCHOOL_UNIFORM_TIE_HEAD_COLLISION.md`
+- `SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md`
+
+**Shared code changed** (opt-in, other garments unaffected unless they ask):
+
+- `DeformableBodyCollider`: exterior hull, winding number, mode 4, substep friction reference, region prefilter, accessors.
+- `GarmentSimulation`: settings and contact hooks.
+- `BodyColliderSetup`: passes regions.
+- **`ClothTriangleCollision`: NaN fix for collapsed triangles. This changes behaviour only where the result was NaN before.**
+
+The blouse, saree, tee, skirt, jeans and shorts tests all pass in the full run.
+
+**Known defect left in other garments:** the legacy friction reference (`SCHOOL_UNIFORM_SPIN_ROOT_CAUSE.md`). It should be enabled per garment after each one's regression run.
+
+## Status after the first phase (historical, earlier on 2026-11-08)
 
 **Improved but not motion-ready.** The bodice roll-up in Dance mandiya has a found cause and a fix. But `test_school_uniform_motion_cloth` now fails on 9 of 11 clips, because of a cost of that fix. Spin still rolls up, from a different cause.
 

@@ -96,10 +96,20 @@ inline TriPoint closestOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, c
     if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) { const float w = d2 / (d2 - d6); return {a + ac * w, Vec3(1 - w, 0, w), 3}; }
     const float va = d3 * d6 - d5 * d4;
     if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
-        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        const float sum = (d4 - d3) + (d5 - d6);
+        const float w = sum > 0.0f ? (d4 - d3) / sum : 0.0f;   // b == c: no division by zero
         return {b + (c - b) * w, Vec3(0, 1 - w, w), 2};
     }
-    const float denom = 1.0f / (va + vb + vc);
+    // Zero-area (collapsed) triangle: the face formula divides by zero and returned NaN barycentrics, which every
+    // caller's "closer than best" test then accepted (NaN compares false). Nearest corner instead.
+    const float area = va + vb + vc;
+    if (!(std::abs(area) > 1e-30f)) {
+        const float da = glm::dot(p - a, p - a), db = glm::dot(p - b, p - b), dc = glm::dot(p - c, p - c);
+        if (da <= db && da <= dc) return {a, Vec3(1, 0, 0), 4};
+        if (db <= dc) return {b, Vec3(0, 1, 0), 5};
+        return {c, Vec3(0, 0, 1), 6};
+    }
+    const float denom = 1.0f / area;
     const float v = vb * denom, w = vc * denom;
     return {a + ab * v + ac * w, Vec3(1 - v - w, v, w), 0};
 }
@@ -407,7 +417,7 @@ private:
                 const Tri& tr = tris_[t];
                 const clothcollision::TriPoint cp = clothcollision::closestOnTriangle(P[i], P[tr[0]], P[tr[1]], P[tr[2]]);
                 const float dist = glm::length(P[i] - cp.q);
-                if (dist >= best) continue;
+                if (!(dist < best)) continue;   // also rejects NaN
                 if (cp.region >= 1 && cp.region <= 3) {
                     const int k = cp.region - 1;
                     if (isBoundaryEdge(tr[k == 0 ? 0 : (k == 1 ? 1 : 2)], tr[k == 0 ? 1 : (k == 1 ? 2 : 0)])) continue;
@@ -455,7 +465,7 @@ private:
                 const Tri& tr = tris_[t];
                 const clothcollision::TriPoint cp = clothcollision::closestOnTriangle(p, P[tr[0]], P[tr[1]], P[tr[2]]);
                 const float dist = glm::length(p - cp.q);
-                if (dist >= best) continue;
+                if (!(dist < best)) continue;   // also rejects NaN
                 // Boundary closest points: the outer cloth may pass around the inner layer's edge.
                 if (cp.region >= 1 && cp.region <= 3) {
                     const int k = cp.region - 1;

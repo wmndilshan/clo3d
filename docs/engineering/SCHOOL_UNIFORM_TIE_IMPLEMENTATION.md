@@ -51,10 +51,11 @@ Garment tab: on/off, length, width, knot width, knot length, placed angle and fa
 
 ## Limitations
 
-- **Crossings in motion.** The 2% crossing limit is met on only 1 of the 11 Accurate clips. The rest are waived up to a 10% ceiling, and Spin (6 of 42, 14.3%) exceeds even that. Dance mandiya's 50% came from the bodice roll-up, which is now fixed (2 of 42, `SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md`). Interactive Jump reaches 19 of 42 (45.2%), not gated. See the motion document.
+- **Crossings in motion (exterior collision, current default).** No Accurate clip exceeds the 10% ceiling. The worst is 4 of 42 (9.5%), in Squat, Spin and Dance mandiya. But **no clip meets the 2% limit**, and frames with a crossing rose in most clips against the earlier configuration (Walk 2 → 37 of 292). Toe stand, which is not waived, now has 1 crossing particle (2.4%) and fails. Controlled runs (no head contacts, legacy friction reference, one seam pass) did not remove it, and the cause is not established (`SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md`).
+- **Head and face.** Since the second 2026-11-08 phase, the tie's triangles are kept out of the head and neck by triangle-level contacts (`SCHOOL_UNIFORM_TIE_HEAD_COLLISION.md`): no blade-through-face intersection in any clip. The kinematic knot still intersects the neck surface in every clip (8-26 triangle pairs at the worst frame), and that is not fixed.
 - **The knot is not a knot.** It is a flat, narrow attached section, one layer thick. There is no wrapped or folded cloth, and no volume.
 - **The knot position.** The knot sits on the bodice front below the collar's open V, 2 cm under the fitted centre-front neck (1.4287 m against 1.4495 m), and skin is visible above it.
 - **Knot stretch.** Knot vertices are attached to different frock triangles. When those triangles move apart, the knot's edges stretch with no resistance. This contributes to the reported max stretch, and the size of that contribution was not separated out.
 - **Length.** The 32 cm default was chosen because of crossings, and it is shorter than a conventional tie.
 - **Knot drift measure.** It is distance-based, so it cannot see a slide around the anchor. It is measured against the nearest frock particle.
-- **Swing.** The blade reaches 140.3° from the torso axis in Accurate Jump, and in the capture at t = 1.03 s it lies over the face. That is a visible defect, not gated.
+- **Swing.** The blade reaches 144° from the torso axis in Accurate Jump and flies up in front of the face. It does not pass through the face (above). Not gated.

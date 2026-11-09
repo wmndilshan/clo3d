@@ -283,6 +283,7 @@ public:
         sim.collision.detectMargin = 0.0f;
         sim.collision.edgeEdge = false;
         sim.collision.crossingResponse = false;
+        sim.bodyFrictionSubstepReference = false;  // stays off (one simulation: blouse, petticoat, saree, accessory): Nivi 4 and Kandyan 1 new failures (GARMENT_BODY_FRICTION_ROLLOUT.md)
         out.clothAttachments = out.garment.sewn.clothAttachments.size();
         if (progress) progress("ready", 1.0f);
         return out;

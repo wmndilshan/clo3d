@@ -155,4 +155,10 @@ if(BUILD_TESTING)
     # Frame-indexed motion diagnostic (not a test): SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md.
     add_executable(diagnostic_school_uniform_motion tests/diagnostic_school_uniform_motion.cpp)
     target_link_libraries(diagnostic_school_uniform_motion PRIVATE clo3d_fitting)
+    add_executable(test_body_collision_contacts tests/test_body_collision_contacts.cpp)
+    target_link_libraries(test_body_collision_contacts PRIVATE clo3d_fitting)
+    add_test(NAME test_body_collision_contacts COMMAND test_body_collision_contacts)
+    # Body collision geometry diagnostic (not a test): SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md.
+    add_executable(diagnostic_body_collision_geometry tests/diagnostic_body_collision_geometry.cpp)
+    target_link_libraries(diagnostic_body_collision_geometry PRIVATE clo3d_fitting)
 endif()

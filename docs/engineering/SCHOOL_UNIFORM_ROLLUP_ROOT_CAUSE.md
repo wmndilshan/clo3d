@@ -1,6 +1,12 @@
 # School Uniform Bodice Roll-Up: Root Cause
 
-Status on 2026-11-08. This investigates the bodice roll-up in ZD_ECN Dance mandiya (Accurate): the waist seam rose 224.2 mm and the tie crossed the frock with 21 of 42 particles.
+> **Update, later on 2026-11-08: the arm-side rule below is superseded.** It is no longer the default; it remains available as `SchoolUniformConfig::Collision::ArmSideRule`. The default is now the exterior collision (`SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md`): a winding-number exterior hull with side-keeping projection (`ArmSideRule` mode 4). The mechanism found here still stands. The default keeps Mandiya's waist rise at 34.4 mm **without** leaving cloth in the arm: reference depth 2.9 mm, against 45.7 mm for the rule below. Two findings below were incomplete:
+> - The rule's "33-39 mm" depth was itself under-reported by the old hull. By the winding-number reference it was 44-52 mm on every clip.
+> - Spin was not twist from physics. It was a friction-reference defect (`SCHOOL_UNIFORM_SPIN_ROOT_CAUSE.md`), and with it fixed Spin's rise is 43.0 mm.
+>
+> The text below is the record of the earlier investigation, unchanged.
+
+Status on 2026-11-08 (first investigation). This investigates the bodice roll-up in ZD_ECN Dance mandiya (Accurate): the waist seam rose 224.2 mm and the tie crossed the frock with 21 of 42 particles.
 
 **The cause is in collision projection, not the garment.** Where the arm sinks into the torso, cloth on the trunk is pushed out to the far side of the arm. It then drapes over the arm, and the arm lifts it like a lever. A local projection rule fixes Dance mandiya (rise 38.4 mm, crossing 2 of 42). It does not fix Spin, which has a different cause, and it raises penetration depth to 33-39 mm on 9 clips. See "What the fix costs".
 
