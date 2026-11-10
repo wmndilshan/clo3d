@@ -81,6 +81,7 @@ public:
         addDetails(g, p, buttonY);
         g.sim.postCollisionSeamPasses = 1;   // as both tees (armpit pinch)
         FabricPresets::apply(FabricPresets::get(FabricPresetId::WovenBlouse), g.sim);
+        g.sim.bodyFrictionSubstepReference = false;  // stays off: Interactive Spin and Pop hits went out of limits (GARMENT_BODY_FRICTION_ROLLOUT.md)
         g.fitPoseClip = MotionController::kAPoseClip;
         return g;
     }

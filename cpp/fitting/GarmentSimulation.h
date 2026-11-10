@@ -19,6 +19,7 @@
 #include "../physics/XPBDClothSolver.h"
 #include "../physics/ClothTriangleCollision.h"
 #include "../scene/DeformableBodyCollider.h"
+#include "BodyClothTriangleContact.h"
 #include <chrono>
 #include <unordered_map>
 #include <string>
@@ -56,6 +57,47 @@ struct ClothSimSettings {
     // triangles' stiffness x area, bending from the mean of the two hinge triangles.
     struct PhysicalMaterial { float density = 0.16f, stretchStiffness = 1500.0f, bendingStiffness = 4e-6f; };
     std::vector<PhysicalMaterial> materials;
+    // Long-range attachments (opt-in; empty = off): every free particle of these layers is tethered to the attached
+    // particle of the same panel nearest in the flat pattern, with max length = that flat distance x (1 + tetherSlack).
+    // Built when the fit binds the attachments (GarmentSimulation::beginFit). PHYSICS_RELIABILITY_FINAL_REPORT.md.
+    std::vector<uint8_t> tetherLayers;
+    float tetherSlack = 0.05f;
+    // Arm-side rule for cloth hanging between the arms and the torso (DeformableBodyCollider::ArmSideRule; 0 = off, the
+    // default: every other garment is unaffected). armSideTrunk flags the particles it applies to.
+    int armSideMode = 0;
+    float armSideMinFacing = 0.0f;
+    float armSideMaxPush = 1.0f;
+    std::vector<uint8_t> armSideTrunk;
+    // Winding-number exterior hull on the body collider (DeformableBodyCollider::setExteriorHull; false = the label-based
+    // overlap mask, the default for every garment that does not ask).
+    bool bodyExteriorHull = false;
+    bool bodyExteriorBehindTarget = true;   // diagnostic switch (DeformableBodyCollider::setBehindTarget)
+    // Friction measured against the body's motion over each substep, including the first of a frame
+    // (DeformableBodyCollider::setSubstepFrictionReference; false = legacy, the default).
+    bool bodyFrictionSubstepReference = false;
+    // Triangle-level body/cloth contacts (BodyClothTriangleContact.h; none by default). Each group: the body regions
+    // (DeformableBodyCollider::setVertexRegions values, the SMPL segments) against the cloth triangles whose three
+    // particles are flagged in `cloth`. Contacts are predictive: found once per substep, re-solved after every constraint
+    // iteration, and fully solved at the end of the substep.
+    struct BodyTriangleContactGroup {
+        bool enabled = false;
+        std::vector<int8_t> regions;
+        std::vector<uint8_t> cloth;
+        float thickness = 0.003f;   // clearance kept between body features and the cloth surface
+        float maxStep = 0.0f;       // > 0: largest displacement of one particle per application
+        float minBodyClearance = 0.0f;   // > 0: only body vertices with this clearance to the rest of the body (BodyClothTriangleContact)
+        int passes = 4;             // full-solve passes at the end of a substep
+        // maxStep in the kinematic-follower pass (kinematicFollowersInContacts); < 0: maxStep. Followers are re-placed from
+        // their cloth frame every substep, so a per-application cap there only limits how deep a follower may stay in the
+        // body (measured: the knot capped at 4 x 2 mm per substep left the neck 9.4 mm through it in Interactive Spin).
+        float followerMaxStep = -1.0f;
+    };
+    std::vector<BodyTriangleContactGroup> bodyTriangleGroups;
+    // Kinematic cloth followers (SewnGarment::clothAttachments, e.g. a tie knot on a frock) take part in body contact:
+    // each substep, after the follower is placed from its cloth frame, it is projected out of the body and included in
+    // the triangle-contact groups' final solve, as a body-pushed point (it is re-placed from the frame every substep, so
+    // nothing accumulates). false: followers ignore the body (the default; SCHOOL_UNIFORM_TIE_REMAINING_FAILURES.md).
+    bool kinematicFollowersInContacts = false;
 };
 
 struct FitSettings {
@@ -152,6 +194,13 @@ public:
         configureSolver();
         solver_.positions = garment.placedMesh.vertices;
         solver_.prevPositions = solver_.positions;
+        // Particles attached to another cloth layer keep their placed position: the attachment defines it, and the
+        // march below would move them before the attachment records its offset (measured: 1 of 172 Nivi tuck vertices
+        // moved 10 mm; test_layered_outfit). No-op for garments without cloth attachments.
+        if (!garment.clothAttachments.empty()) {
+            garment_.settled.resize(garment_.placedMesh.vertices.size(), 0);
+            for (const auto& a : garment.clothAttachments) garment_.settled[a.particle] = 1;
+        }
         initialPenetrationsResolved_ = resolveInitialPenetration(&garment.placedMesh.normals);
         for (const auto& pair : garment.sewing) solver_.addSewingConstraint(pair.a, pair.b);
         if (settings.excludeSewnClusters) excludeSewnClustersFromSelfCollision(garment);
@@ -227,6 +276,7 @@ public:
         bandMaxOffset_ = fs.bandMaxOffset;
         framedBand_ = fs.framedBandAttachment;
         if (fs.bindBandAtStart) { bindBand(fitBand_); fitBand_.clear(); }
+        buildTethers();
         fitGravity_ = solver_.gravity;
         fitStep_ = 0;
         fitMilliseconds_ = 0.0;
@@ -306,6 +356,7 @@ public:
         ClothFrameMetrics m;
         if (!collider_) return m;
         frameProjection_ = {};
+        triContactFrame_ = {};
         const auto start = std::chrono::steady_clock::now();
         lastDt_ = dt;
         solver_.step(dt);
@@ -401,6 +452,10 @@ public:
         B = glm::cross(N, T);
     }
     size_t kinematicClothAttachments() const { return clothFollow_.size(); }
+    // Body projection totals of the last step (read-only, for diagnostics).
+    const ProjectionStats& lastFrameProjection() const { return frameProjection_; }
+    // Triangle-level body/cloth contacts of the last step (ClothSimSettings::bodyTriangleGroups).
+    const BodyClothTriangleContactStats& lastFrameTriangleContacts() const { return triContactFrame_; }
 
     Vec3 attachmentTarget(const Attachment& a) const {
         if (!a.framed) return collider_->surfacePoint(a.triangle, a.barycentric) + collider_->surfaceNormal(a.triangle, a.barycentric) * a.offset;
@@ -419,6 +474,8 @@ private:
         bandTargets_.clear();
         garment_ = SewnGarment();
         projectionCache_ = {};
+        followerMask_.clear();
+        followerW_.clear();
         sewn_ = false;
         fitting_ = false;
     }
@@ -431,13 +488,75 @@ private:
     }
 
     void installHook() {
+        armSide_.mode = settings_.armSideMode;
+        armSide_.minFacing = settings_.armSideMinFacing;
+        armSide_.maxPush = settings_.armSideMaxPush;
+        armSide_.trunk = settings_.armSideTrunk;
+        if (collider_ && settings_.bodyExteriorHull && !collider_->exteriorHull()) collider_->setExteriorHull(true);
+        if (collider_ && settings_.bodyExteriorHull) collider_->setBehindTarget(settings_.bodyExteriorBehindTarget);
+        if (collider_ && settings_.bodyFrictionSubstepReference) collider_->setSubstepFrictionReference(true);
+        triContacts_.clear();
+        triFollowerStep_.clear();
+        for (const auto& grp : settings_.bodyTriangleGroups) {
+            if (!collider_ || !grp.enabled) continue;
+            const auto selected = [&](uint32_t v) { return std::find(grp.regions.begin(), grp.regions.end(), collider_->vertexRegion(v)) != grp.regions.end(); };
+            std::vector<uint32_t> bodyVerts, bodyTris, clothTris;
+            for (uint32_t v = 0; v < collider_->vertexCount(); ++v) if (selected(v)) bodyVerts.push_back(v);
+            for (uint32_t t = 0; t < collider_->triangleCount(); ++t) {
+                bool in = true;
+                for (int k = 0; k < 3; ++k) in = in && selected(collider_->triangleVertex(t, k));
+                if (in) for (int k = 0; k < 3; ++k) bodyTris.push_back(collider_->triangleVertex(t, k));
+            }
+            const auto& I = garment_.flatMesh.indices;
+            const auto& f = grp.cloth;
+            for (size_t t = 0; t + 2 < I.size(); t += 3)
+                if (I[t] < f.size() && I[t + 1] < f.size() && I[t + 2] < f.size() && f[I[t]] && f[I[t + 1]] && f[I[t + 2]])
+                    for (int k = 0; k < 3; ++k) clothTris.push_back(I[t + k]);
+            BodyClothTriangleContact c;
+            c.thickness = grp.thickness;
+            c.maxStep = grp.maxStep;
+            c.minBodyClearance = grp.minBodyClearance;
+            c.passes = grp.passes;
+            c.configure(bodyVerts, bodyTris, clothTris);
+            if (c.configured()) {
+                triContacts_.push_back(std::move(c));
+                triFollowerStep_.push_back(grp.followerMaxStep < 0.0f ? grp.maxStep : grp.followerMaxStep);
+            }
+        }
+        if (armSide_.mode != 0 && collider_) collider_->enableArmSideQueries(armSide_.mode == 4 ? armSide_.minFacing : -0.6f);
         solver_.contactDetectHook = nullptr;
         solver_.contactSolveHook = nullptr;
-        if (collision_.ready() && settings_.collision.selfInIterations && !settings_.collision.selfLayers.empty()) {
-            solver_.contactDetectHook = [this](int, int) {
+        solver_.contactSolveFirst = settings_.collision.contactBeforeStretch;
+        if (collision_.contactsInIterations()) {
+            solver_.contactDetectHook = [this](int, int n) {
+                contactSubstep_ = n > 0 ? lastDt_ / static_cast<float>(n) : 0.0f;
                 collisionStats_.add(collision_.detectSelfContacts(solver_.positions, solver_.prevPositions, solver_.invMass));
             };
-            solver_.contactSolveHook = [this]() { collision_.solveSelfContacts(solver_.positions, solver_.invMass); };
+            solver_.contactSolveHook = [this]() {
+                collision_.solveSelfContacts(solver_.positions, solver_.invMass, &solver_.prevPositions, contactSubstep_);
+            };
+        }
+        // Triangle-level arm/cloth contacts are predictive: after prediction the body is placed at the end-of-substep
+        // pose and candidates within kTriContactMargin are found; they are re-solved after every constraint iteration
+        // (so stretch cannot drag cloth through a finger between collision passes), and a full solve ends the substep.
+        if (!triContacts_.empty()) {
+            auto prevDetect = solver_.contactDetectHook;
+            auto prevSolve = solver_.contactSolveHook;
+            solver_.contactDetectHook = [this, prevDetect](int s, int n) {
+                collider_->setInterpolation(static_cast<float>(s + 1) / static_cast<float>(n));
+                interpolatedSubstep_ = s;
+                for (auto& c : triContacts_) c.detect(*collider_, solver_.positions, kTriContactMargin);
+                if (prevDetect) prevDetect(s, n);
+            };
+            solver_.contactSolveHook = [this, prevSolve]() {
+                if (prevSolve) prevSolve();
+                for (auto& c : triContacts_) {
+                    const BodyClothTriangleContactStats ts = c.iterate(*collider_, solver_.positions, solver_.invMass);
+                    triContactFrame_.vertexFace += ts.vertexFace;
+                    triContactFrame_.edgeEdge += ts.edgeEdge;
+                    triContactFrame_.maxCorrection = std::max(triContactFrame_.maxCorrection, ts.maxCorrection);
+                }
+            };
         }
         solver_.substepHook = [this](int s, int n) {
             using Clock = std::chrono::steady_clock;
@@ -448,7 +567,9 @@ private:
                 bucket += std::chrono::duration<double, std::milli>(now - mark).count();
                 mark = now;
             };
-            collider_->setInterpolation(static_cast<float>(s + 1) / static_cast<float>(n));
+            // Placed once per substep: by the contact detection hook when triangle contacts are on, else here.
+            if (interpolatedSubstep_ != s) collider_->setInterpolation(static_cast<float>(s + 1) / static_cast<float>(n));
+            interpolatedSubstep_ = -1;
             lap(profile.bodyInterpolation);
             for (const auto& a : attachments_) {
                 const Vec3 p = attachmentTarget(a);
@@ -474,7 +595,7 @@ private:
             lap(profile.attachments);
             projectionCache_.only = nullptr;
             ProjectionStats ps = collider_->project(solver_.positions, solver_.invMass, settings_.thickness,
-                                                    &solver_.prevPositions, settings_.friction, &projectionCache_);
+                                                    &solver_.prevPositions, settings_.friction, &projectionCache_, armSide_.mode != 0 ? &armSide_ : nullptr);
             lap(profile.projection);
             // Optional seam/collision alternation: re-solve sewing after projection, then project again, so pairs
             // separated by the projection are pulled back together where the geometry allows.
@@ -489,13 +610,56 @@ private:
                 for (const auto& c : solver_.sewingConstraints) { reprojectMask_[c.p1] = 1; reprojectMask_[c.p2] = 1; }
                 projectionCache_.only = &reprojectMask_;
                 const ProjectionStats again = collider_->project(solver_.positions, solver_.invMass, settings_.thickness,
-                                                                 nullptr, 0.0f, &projectionCache_);
+                                                                 nullptr, 0.0f, &projectionCache_, armSide_.mode != 0 ? &armSide_ : nullptr);
                 projectionCache_.only = nullptr;
                 ps.corrected += again.corrected;
                 ps.sumCorrection += again.sumCorrection;
                 ps.maxCorrection = std::max(ps.maxCorrection, again.maxCorrection);
             }
             lap(profile.seamPass);
+            // Triangle-level arm/cloth contacts, then the particles they moved are projected against the body again
+            // (a push away from a hand must not end inside the thigh).
+            if (!triContacts_.empty()) {
+                triReproject_.assign(solver_.positions.size(), 0);
+                bool movedAny = false;
+                for (auto& c : triContacts_) {
+                    const BodyClothTriangleContactStats ts = c.solve(*collider_, solver_.positions, solver_.invMass);
+                    triContactFrame_.vertexFace += ts.vertexFace;
+                    triContactFrame_.edgeEdge += ts.edgeEdge;
+                    triContactFrame_.particlesMoved += ts.particlesMoved;
+                    triContactFrame_.maxCorrection = std::max(triContactFrame_.maxCorrection, ts.maxCorrection);
+                    const auto& moved = c.lastMoved();
+                    for (size_t i = 0; i < moved.size() && i < triReproject_.size(); ++i) if (moved[i]) { triReproject_[i] = 1; movedAny = true; }
+                }
+                if (movedAny) {
+                    projectionCache_.only = &triReproject_;
+                    collider_->project(solver_.positions, solver_.invMass, settings_.thickness, nullptr, 0.0f, &projectionCache_, armSide_.mode != 0 ? &armSide_ : nullptr);
+                    projectionCache_.only = nullptr;
+                }
+            }
+            if (settings_.kinematicFollowersInContacts && !clothFollow_.empty()) {
+                // Followers have invMass 0 in the solver; here they are moved like free particles (weight 1).
+                if (followerMask_.size() != solver_.positions.size()) {
+                    followerMask_.assign(solver_.positions.size(), 0);
+                    followerW_ = solver_.invMass;
+                    for (const auto& k : clothFollow_) { followerMask_[k.particle] = 1; followerW_[k.particle] = 1.0f; }
+                }
+                projectionCache_.only = &followerMask_;
+                const ProjectionStats fs = collider_->project(solver_.positions, followerW_, settings_.thickness, nullptr, 0.0f, &projectionCache_, nullptr);
+                projectionCache_.only = nullptr;
+                ps.corrected += fs.corrected;
+                for (size_t ci = 0; ci < triContacts_.size(); ++ci) {
+                    BodyClothTriangleContact& c = triContacts_[ci];
+                    const float step = c.maxStep;
+                    c.maxStep = ci < triFollowerStep_.size() ? triFollowerStep_[ci] : step;
+                    const BodyClothTriangleContactStats ts = c.solve(*collider_, solver_.positions, followerW_);
+                    c.maxStep = step;
+                    triContactFrame_.vertexFace += ts.vertexFace;
+                    triContactFrame_.edgeEdge += ts.edgeEdge;
+                    triContactFrame_.maxCorrection = std::max(triContactFrame_.maxCorrection, ts.maxCorrection);
+                }
+                for (const auto& k : clothFollow_) solver_.prevPositions[k.particle] = solver_.positions[k.particle];
+            }
             if (collision_.ready()) collisionStats_.add(collision_.solve(solver_.positions, solver_.prevPositions, solver_.invMass, h));
             else if (settings_.layerSplit > 0) layerCollide(h);
             if (settings_.floorCollision) {
@@ -504,6 +668,9 @@ private:
                         solver_.positions[i].y = settings_.floorY + settings_.thickness;
             }
             frameProjection_.corrected += ps.corrected;
+            frameProjection_.sideKept += ps.sideKept;
+            frameProjection_.creaseIterations += ps.creaseIterations;
+            frameProjection_.sumFriction += ps.sumFriction;
             frameProjection_.sumCorrection += ps.sumCorrection;
             frameProjection_.maxCorrection = std::max(frameProjection_.maxCorrection, ps.maxCorrection);
             lap(profile.floor);
@@ -640,6 +807,34 @@ private:
         }
     }
 
+    // Long-range attachments (ClothSimSettings::tetherLayers): anchors are the particles attached at this point.
+    void buildTethers() {
+        solver_.tethers.clear();
+        if (settings_.tetherLayers.empty() || !sewn_) return;
+        const auto& F = garment_.flatMesh.vertices;
+        const size_t n = solver_.positions.size();
+        auto inLayer = [&](size_t i) {
+            const uint8_t l = i < garment_.vertexLayer.size() ? garment_.vertexLayer[i] : 0;
+            return std::find(settings_.tetherLayers.begin(), settings_.tetherLayers.end(), l) != settings_.tetherLayers.end();
+        };
+        std::vector<uint32_t> anchors;
+        for (uint32_t i = 0; i < n; ++i) if (solver_.invMass[i] <= 0.0f && inLayer(i)) anchors.push_back(i);
+        if (anchors.empty()) return;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (solver_.invMass[i] <= 0.0f || !inLayer(i)) continue;
+            float best = 1e30f; uint32_t a = 0;
+            for (uint32_t k : anchors) {
+                if (garment_.vertexPanel[k] != garment_.vertexPanel[i]) continue;
+                const float d = glm::length(F[k] - F[i]);
+                if (d < best) { best = d; a = k; }
+            }
+            if (best < 1e29f) solver_.tethers.push_back({i, a, best * (1.0f + settings_.tetherSlack)});
+        }
+    }
+public:
+    size_t tetherCount() const { return solver_.tethers.size(); }
+private:
+
     // Per-triangle materials (ClothSimSettings::materials): re-derives masses, edge compliances and bending compliances
     // from the material of each triangle. No-op without materials, so single-material garments are unchanged.
     void applyTriangleMaterials(const SewnGarment& g) {
@@ -725,6 +920,15 @@ private:
 
     XPBDClothSolver solver_;
     DeformableBodyCollider* collider_ = nullptr;
+    DeformableBodyCollider::ArmSideRule armSide_;
+    std::vector<BodyClothTriangleContact> triContacts_;   // one per enabled ClothSimSettings::bodyTriangleGroups entry
+    int interpolatedSubstep_ = -1;                       // substep whose body pose the detection hook already set
+    static constexpr float kTriContactMargin = 0.005f;   // predictive search margin (about a hand's motion per substep)
+    BodyClothTriangleContactStats triContactFrame_;
+    std::vector<char> triReproject_;
+    std::vector<char> followerMask_;   // kinematicFollowersInContacts: the follower particles
+    std::vector<float> triFollowerStep_;   // per triContacts_ entry: maxStep in the follower pass
+    std::vector<float> followerW_;     // invMass with followers at 1 (contact weights)
     ClothSimSettings settings_;
     SewnGarment garment_;
     GarmentMesh renderMesh_;
@@ -734,6 +938,7 @@ private:
     float bandPull_ = 0.0f;
     float bandMaxOffset_ = 0.03f;
     bool framedBand_ = false;
+    float contactSubstep_ = 0.0f;
     std::vector<SewnGarment::ClothPointAttachment> clothFollow_;   // kinematic cloth attachments
     ClothTriangleCollision collision_;
     ClothCollisionStats collisionStats_;

@@ -67,6 +67,7 @@ public:
     void setWorkspace(WorkspaceType ws) { activeWorkspace_ = ws; }
 
 private:
+    bool collapseStudioAtStart_ = false;
     AppState* appState_ = nullptr;
     CommandHistory* cmdHistory_ = nullptr;
 
@@ -159,6 +160,7 @@ public:
     Camera& camera() { return camera_; }
     ViewportOptions& viewportOptions() { return viewOptions_; }
     void setViewportMode3D() { viewportState_.mode = ViewportState::Mode::VIEW_3D; }
+    void setStudioCollapsedAtStart(bool c) { collapseStudioAtStart_ = c; }   // launch option, for unobstructed captures
     // Colour and roughness from the current garment's fabric preset (called when the garment or preset changes).
     void applyFabricLook(const SimulationSession& session) {
         if (session.garmentKind() == GarmentKind::LegacyShell) return;

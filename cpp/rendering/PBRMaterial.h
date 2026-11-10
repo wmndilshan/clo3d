@@ -42,6 +42,10 @@ struct FabricRenderMaterial {
     float weaveStrength = 0.5f;
     int weaveType = 0;
     const SareeDesign* saree = nullptr;   // saree pattern engine (cloth shader); null = off        // procedural weave in the cloth shader: 0 none, 1 knit, 2 twill, 3 plain (FabricPresets.h)
+    int clothPattern = 0;                        // 0 off, 1 diagonal stripes, 2 small check (cloth shader)
+    Vec3 clothPatternColor{1.0f};                // sRGB
+    Vec3 clothPatternParams{0.008f, 0.032f, 0.785f};   // stripe width, period (m), angle (rad)
+    float foldShading = 0.0f;                    // 0 off: approximate fold cavity term (white fabric)
     float normalStrength = 1.0f;
     float thicknessVisualMm = 0.8f;
     bool enableTwoSided = true;

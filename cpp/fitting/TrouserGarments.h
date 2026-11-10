@@ -45,8 +45,30 @@ struct TrouserStyle {
     // 5.0 cm to every girth it wraps. Pattern girth = body girth x (1 + ease) + allowance, so the ease is wearing ease.
     float collisionOffset = 0.008f;
     float waistbandHeight = 0.04f;
+    FabricPresetId fabric = FabricPresetId::Denim;   // jeans and shorts: denim
+    bool jeansDetails = true;       // render-only denim details (pockets, rivets, fly, belt loops); false: seams, hem, waistband only
 
     static TrouserStyle jeans() { return TrouserStyle{}; }
+    // Boxer shorts (GARMENT_LIBRARY_UNDERWEAR.md): the same five-panel block with a short leg, loose ease and a 3.5 cm
+    // elastic waistband, in lightweight woven cotton (the WovenBlouse preset, estimated; classic boxer shorts are woven
+    // poplin). Measured: in cotton jersey (1500 N/m) stretch p95 exceeded 20% in Jump (21.1%) and Dance mandiya (23.7%).
+    // A simplified block, not a graded underwear pattern: no
+    // fly opening, no gusset, no separate yoke.
+    static TrouserStyle boxerShorts() {
+        TrouserStyle s;
+        s.name = "Boxer shorts";
+        s.waistDrop = 0.03f;
+        s.inseam = 0.09f;
+        // Measured: more seat ease and crotch room (hipEase 0.18, riseBelowCrotch 0.06) made Dance mandiya worse
+        // (22.8% -> 27.7% stretch p95: the extra cloth bunches in the deep plie), so the shorts' values are kept.
+        s.hipEase = 0.12f;
+        s.thighEase = 0.30f;
+        s.openingEase = 0.34f;
+        s.waistbandHeight = 0.035f;
+        s.fabric = FabricPresetId::WovenBlouse;
+        s.jeansDetails = false;
+        return s;
+    }
     static TrouserStyle shorts() {
         TrouserStyle s;
         s.name = "Denim shorts";
@@ -194,8 +216,9 @@ public:
             const Vec3& p = g.sewn.placedMesh.vertices[i];
             if (g.sewn.vertexPanel[i] < 4 && std::abs(p.x) < 0.02f && p.y < crotchY) g.sewn.placedMesh.normals[i] = Vec3(0.0f, -1.0f, 0.0f);
         }
-        addDetails(g, b);
-        FabricPresets::apply(FabricPresets::get(FabricPresetId::Denim), g.sim);
+        if (st.jeansDetails) addDetails(g, b);
+        else addPlainDetails(g);
+        FabricPresets::apply(FabricPresets::get(st.fabric), g.sim);
         // One post-collision seam pass, as both tees: closes the inseam where the thighs pinch it (measured: Walk inseam
         // gap 20.8 -> 0.0 mm, Spin 25.4 -> 0.0 mm).
         g.sim.postCollisionSeamPasses = 1;
@@ -269,8 +292,22 @@ public:
         D.addDisc(s, 4, Vec2(0.016f, 0.5f * hb), 0.0085f, 0.003f);
     }
 
-    static AvatarGarment jeans(const BodyLandmarks& L, float spacing = 0.025f) { return build(L, TrouserStyle::jeans(), spacing); }
-    static AvatarGarment shorts(const BodyLandmarks& L, float spacing = 0.025f) { return build(L, TrouserStyle::shorts(), spacing); }
+    // Render-only details of an unstructured garment (boxer shorts): seam lines, a twin-needle hem and the waistband's
+    // two elastic-casing stitch rows. None of it is simulated.
+    static void addPlainDetails(AvatarGarment& g) {
+        GarmentDetails& D = g.details;
+        const SewnGarment& s = g.sewn;
+        D.addSeamLines(s, g.pattern);
+        for (float off : {0.008f, 0.014f}) D.addEdgeOffset(s, "Hem", off);
+        auto all = [](size_t) { return true; };
+        for (const char* e : {"Waistband Top", "Band Front Left", "Band Back Left", "Band Back Right", "Band Front Right"})
+            D.addEdgeOffset(s, e, 0.005f, all, 0.004f);
+    }
+
+    // Body friction reference: per-garment opt-in (GARMENT_BODY_FRICTION_ROLLOUT.md), jeans and shorts decided separately.
+    static AvatarGarment jeans(const BodyLandmarks& L, float spacing = 0.025f) { AvatarGarment g = build(L, TrouserStyle::jeans(), spacing); g.sim.bodyFrictionSubstepReference = false; return g; }   // off: Accurate Jump out of limits
+    static AvatarGarment shorts(const BodyLandmarks& L, float spacing = 0.025f) { AvatarGarment g = build(L, TrouserStyle::shorts(), spacing); g.sim.bodyFrictionSubstepReference = false; return g; }   // off: Interactive Squat out of limits
+    static AvatarGarment boxerShorts(const BodyLandmarks& L, float spacing = 0.025f) { AvatarGarment g = build(L, TrouserStyle::boxerShorts(), spacing); g.sim.bodyFrictionSubstepReference = false; return g; }   // off: not evaluated
 
     // The measured block. Exposed for tests and documentation.
     static TrouserBlock block(const BodyLandmarks& L, const TrouserStyle& st) {

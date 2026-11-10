@@ -11,6 +11,15 @@ if(BUILD_TESTING)
     target_link_libraries(test_cloth_triangle_collision PRIVATE clo3d_physics)
     add_test(NAME test_cloth_triangle_collision COMMAND test_cloth_triangle_collision)
 
+    add_executable(test_layer_penetration_classifier tests/test_layer_penetration_classifier.cpp)
+    target_link_libraries(test_layer_penetration_classifier PRIVATE clo3d_physics)
+    add_test(NAME test_layer_penetration_classifier COMMAND test_layer_penetration_classifier)
+
+    add_executable(test_contact_aware_xpbd tests/test_contact_aware_xpbd.cpp)
+    target_link_libraries(test_contact_aware_xpbd PRIVATE clo3d_physics)
+    add_test(NAME test_contact_aware_xpbd COMMAND test_contact_aware_xpbd)
+    set_tests_properties(test_contact_aware_xpbd PROPERTIES TIMEOUT 600)
+
     add_executable(test_animated_cloth_validation tests/test_animated_cloth_validation.cpp)
     target_link_libraries(test_animated_cloth_validation PRIVATE clo3d_physics clo3d_avatar)
     add_test(NAME test_animated_cloth_validation COMMAND test_animated_cloth_validation)

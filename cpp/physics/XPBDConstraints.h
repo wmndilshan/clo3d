@@ -83,6 +83,13 @@ struct XPBDSewingConstraintData {
 
 // Particle attached to a point of another cloth triangle (barycentric point plus `offset` along the triangle's
 // normal), zero rest distance. Used for cloth-to-cloth attachments such as a saree tucked into a petticoat waistband.
+// Long-range attachment ("tether", Kim, Chentanez & Mueller 2012): unilateral |x_p - x_anchor| <= maxLength, the anchor
+// an attached (kinematic) particle. Inactive while the cloth is slack or folded; only limits extension.
+struct XPBDTetherData {
+    uint32_t p, anchor;
+    float maxLength;
+};
+
 struct XPBDAttachmentConstraintData {
     uint32_t p;
     uint32_t a, b, c;
@@ -174,6 +181,15 @@ public:
         Vec3 corr = deltaLambda * n;
         if (w1 > 0.0f) pos[c.p1] += w1 * corr;
         if (w2 > 0.0f) pos[c.p2] -= w2 * corr;
+    }
+
+    // Tether: projects p back onto the sphere of radius maxLength around the (immovable) anchor when outside it.
+    static void solveTether(const XPBDTetherData& c, std::vector<Vec3>& pos, const std::vector<float>& invMass) {
+        if (invMass[c.p] <= 0.0f) return;
+        const Vec3 d = pos[c.p] - pos[c.anchor];
+        const float l = glm::length(d);
+        if (l <= c.maxLength || l < 1e-9f) return;
+        pos[c.p] = pos[c.anchor] + d * (c.maxLength / l);
     }
 
     // Point-triangle attachment: C = |x_p - (sum b_j x_j + n offset)|, gradient ignoring the normal's derivative.

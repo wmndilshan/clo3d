@@ -67,6 +67,10 @@ uniform float u_WeaveScale;    // weave repeat, millimetres
 uniform float u_WeaveStrength;
 // Saree design (SareeDesign.h): evaluated in the fabric's own (u, v) metres, so it is attached to the cloth.
 uniform int u_SareeMode;       // 0 off, 1 saree surface
+uniform int u_ClothPattern;    // 0 off, 1 diagonal stripes, 2 small check (UV metres; e.g. a school tie)
+uniform vec3 u_ClothPatternColor;   // sRGB
+uniform vec3 u_ClothPatternParams;  // stripe width, period (m), angle (radians)
+uniform float u_FoldShading;   // 0 off; approximate cavity term from screen-space normal change (white fabric folds)
 uniform int u_SareeFamily;     // 0 zari border, 1 floral, 2 geometric, 3 plain + contrast border, 4 contemporary
 uniform vec4 u_SareeLayout;    // length, width, pallu start (u), upper edge tucked in below this u
 uniform vec3 u_SareeBody, u_SareeSecondary, u_SareeBorder, u_SareePallu, u_SareeZari;   // sRGB
@@ -288,6 +292,15 @@ void main() {
         float zari = 0.0;
         if (u_SareeMode == 1) albedo = sareeSurface(vTexCoord, zari);
         albedo = applyWeave(albedo, vTexCoord);
+        if (u_ClothPattern > 0) {
+            // Stripes / check in pattern space (attached to the cloth, anti-aliased with the same band as the saree engine).
+            float ca = cos(u_ClothPatternParams.z), sa = sin(u_ClothPatternParams.z);
+            vec2 r = vec2(ca * vTexCoord.x - sa * vTexCoord.y, sa * vTexCoord.x + ca * vTexCoord.y);
+            float period = max(u_ClothPatternParams.y, 1e-3), w = clamp(u_ClothPatternParams.x / period, 0.0, 1.0);
+            float m = aaBand(fract(r.x / period), 0.0, w);
+            if (u_ClothPattern == 2) m = max(m, aaBand(fract(r.y / period), 0.0, w));
+            albedo = mix(albedo, srgbToLinear(u_ClothPatternColor), m);
+        }
         color = clothLight(albedo, N, V, normalize(u_KeyDir), u_KeyColor) +
                 clothLight(albedo, N, V, normalize(u_FillDir), u_FillColor);
         if (zari > 0.0) {
@@ -304,6 +317,12 @@ void main() {
     // Rim: Fresnel-weighted sky reflection at grazing angles.
     float fres = pow(1.0 - max(dot(N, V), 0.0), 5.0);
     color += u_RimStrength * fres * u_SkyColor * (u_Mode == 1 ? vec3(1.0, 0.85, 0.75) : vec3(1.0));
+    if (u_Mode == 0 && u_FoldShading > 0.0) {
+        // Fold cavity (cloth only): high screen-space normal change marks gathers, folds and seams; darken them gently so
+        // white fabric keeps readable fold shading under flat ambient light. Off (0) for every existing material.
+        float cav = clamp(length(fwidth(N)) * 4.0, 0.0, 1.0);
+        color *= 1.0 - u_FoldShading * 0.45 * cav;
+    }
     FragColor = vec4(linearToSrgb(tonemap(color * u_Exposure)), 1.0);
 }
 )";

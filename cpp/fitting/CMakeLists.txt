@@ -43,6 +43,21 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+    # Fitted-state stretch metric of the motion harness on constructed edge sets (no body asset, fast).
+    add_executable(test_motion_metrics tests/test_motion_metrics.cpp)
+    target_link_libraries(test_motion_metrics PRIVATE clo3d_fitting)
+    add_test(NAME test_motion_metrics COMMAND test_motion_metrics)
+endif()
+
+if(BUILD_TESTING)
+    # Briefs: six-panel block with crotch gusset, seams, open-boundary loops, variations, fit on the SMPL body.
+    add_executable(test_briefs_garment tests/test_briefs_garment.cpp)
+    target_link_libraries(test_briefs_garment PRIVATE clo3d_fitting)
+    add_test(NAME test_briefs_garment COMMAND test_briefs_garment)
+    set_tests_properties(test_briefs_garment PROPERTIES TIMEOUT 600)
+endif()
+
+if(BUILD_TESTING)
     # Blouse: pattern geometry, button-only front opening, details, A-pose fit on the SMPL body.
     add_executable(test_blouse_garment tests/test_blouse_garment.cpp)
     target_link_libraries(test_blouse_garment PRIVATE clo3d_fitting)
@@ -60,7 +75,7 @@ if(BUILD_TESTING)
     # Jeans, shorts and blouse under all ZD_ECN motions (Accurate gated, Interactive reported); one CTest per garment.
     add_executable(test_new_garment_motion_cloth tests/test_new_garment_motion_cloth.cpp)
     target_link_libraries(test_new_garment_motion_cloth PRIVATE clo3d_fitting)
-    foreach(garment jeans shorts blouse)
+    foreach(garment jeans shorts blouse boxer_shorts briefs)
         add_test(NAME test_${garment}_motion_cloth COMMAND test_new_garment_motion_cloth ${garment})
         set_tests_properties(test_${garment}_motion_cloth PROPERTIES TIMEOUT 3600)
     endforeach()
@@ -111,4 +126,58 @@ if(BUILD_TESTING)
     target_link_libraries(test_body_measurements PRIVATE clo3d_fitting)
     add_test(NAME test_body_measurements COMMAND test_body_measurements)
     set_tests_properties(test_body_measurements PROPERTIES TIMEOUT 600)
+endif()
+
+if(BUILD_TESTING)
+    # Sri Lankan-style school uniform (white frock + gathered skirt + tie): pattern, fitting, tie, rendering and
+    # all ZD_ECN motions (SCHOOL_UNIFORM_*.md).
+    add_executable(test_school_uniform_pattern tests/test_school_uniform_pattern.cpp)
+    target_link_libraries(test_school_uniform_pattern PRIVATE clo3d_fitting)
+    add_test(NAME test_school_uniform_pattern COMMAND test_school_uniform_pattern)
+    set_tests_properties(test_school_uniform_pattern PROPERTIES TIMEOUT 600)
+
+    add_executable(test_school_uniform_fitting tests/test_school_uniform_fitting.cpp)
+    target_link_libraries(test_school_uniform_fitting PRIVATE clo3d_fitting)
+    add_test(NAME test_school_uniform_fitting COMMAND test_school_uniform_fitting)
+    set_tests_properties(test_school_uniform_fitting PROPERTIES TIMEOUT 1200)
+
+    add_executable(test_school_uniform_tie tests/test_school_uniform_tie.cpp)
+    target_link_libraries(test_school_uniform_tie PRIVATE clo3d_fitting)
+    add_test(NAME test_school_uniform_tie COMMAND test_school_uniform_tie)
+    set_tests_properties(test_school_uniform_tie PROPERTIES TIMEOUT 1200)
+
+    add_executable(test_school_uniform_rendering tests/test_school_uniform_rendering.cpp)
+    target_link_libraries(test_school_uniform_rendering PRIVATE clo3d_fitting clo3d_rendering clo3d_avatar glfw opengl32)
+    add_test(NAME test_school_uniform_rendering COMMAND test_school_uniform_rendering)
+
+    add_executable(test_school_uniform_motion_cloth tests/test_school_uniform_motion_cloth.cpp)
+    target_link_libraries(test_school_uniform_motion_cloth PRIVATE clo3d_fitting)
+    add_test(NAME test_school_uniform_motion_cloth COMMAND test_school_uniform_motion_cloth)
+    set_tests_properties(test_school_uniform_motion_cloth PROPERTIES TIMEOUT 14400)
+    # The optional tie clip (SchoolUniformConfig::tieClip), Accurate Jump only (its purpose: the blade covering the face):
+    # tie limits plus no blade above the neck. All 11 clips with the clip: SCHOOL_UNIFORM_RELIABILITY_FINAL.md (Squat 1 of 42).
+    add_test(NAME test_school_uniform_tie_clip_jump COMMAND test_school_uniform_motion_cloth tieclip Jump accurate)
+    set_tests_properties(test_school_uniform_tie_clip_jump PROPERTIES TIMEOUT 3600)
+
+    add_executable(test_arm_side_rule tests/test_arm_side_rule.cpp)
+    target_link_libraries(test_arm_side_rule PRIVATE clo3d_fitting)
+    add_test(NAME test_arm_side_rule COMMAND test_arm_side_rule)
+
+    add_executable(test_school_uniform_rollup tests/test_school_uniform_rollup.cpp)
+    target_link_libraries(test_school_uniform_rollup PRIVATE clo3d_fitting)
+    add_test(NAME test_school_uniform_rollup COMMAND test_school_uniform_rollup)
+    set_tests_properties(test_school_uniform_rollup PROPERTIES TIMEOUT 3600)
+
+    add_executable(test_arm_cloth_intersection tests/test_arm_cloth_intersection.cpp)
+    target_link_libraries(test_arm_cloth_intersection PRIVATE clo3d_fitting)
+    add_test(NAME test_arm_cloth_intersection COMMAND test_arm_cloth_intersection)
+    # Frame-indexed motion diagnostic (not a test): SCHOOL_UNIFORM_ROLLUP_ROOT_CAUSE.md.
+    add_executable(diagnostic_school_uniform_motion tests/diagnostic_school_uniform_motion.cpp)
+    target_link_libraries(diagnostic_school_uniform_motion PRIVATE clo3d_fitting)
+    add_executable(test_body_collision_contacts tests/test_body_collision_contacts.cpp)
+    target_link_libraries(test_body_collision_contacts PRIVATE clo3d_fitting)
+    add_test(NAME test_body_collision_contacts COMMAND test_body_collision_contacts)
+    # Body collision geometry diagnostic (not a test): SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md.
+    add_executable(diagnostic_body_collision_geometry tests/diagnostic_body_collision_geometry.cpp)
+    target_link_libraries(diagnostic_body_collision_geometry PRIVATE clo3d_fitting)
 endif()

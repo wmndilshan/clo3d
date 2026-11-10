@@ -27,6 +27,8 @@ struct ViewportOptions {
     bool patternInspection = false; // saree laid out flat (construction and pattern inspection)
     bool showPetticoat = true;    // layer inspection: hide the saree to see the petticoat (and the tuck on it)
     bool showSaree = true;
+    bool collisionDiagnostics = false;
+    bool foldShading = true;        // white-fabric fold cavity shading (school uniform frock)   // under-blouse classification overlay (off in ordinary rendering)
 };
 
 struct SceneOverlayBounds {
@@ -163,6 +165,19 @@ public:
                         pipeline_.drawMesh(kAccessorySlot, af, cloth.vertices, cloth.uvs, session.accessoryIndices(), &cloth.normals, opt.wireframe);
                     }
                     if (opt.showAttachments) drawMarkers(session, frame, cloth);
+                    if (opt.collisionDiagnostics) drawCollisionDiagnostic(session, frame, cloth);
+                } else if (session.isSchoolUniform()) {
+                    // White frock: estimated cotton, colour / roughness / weave scale from the uniform style, fold cavity
+                    // shading on (WHITE_FABRIC_RENDERING.md); tie: its own colour, roughness and stripe / check pattern.
+                    const SchoolUniformRenderStyle& us = session.uniformStyleView();
+                    RenderFrame ff = frame;
+                    ff.fabricMaterial = SchoolUniformGarments::frockRenderMaterial(session.uniformConfigView(), us, opt.foldShading);
+                    pipeline_.drawMesh(kGarmentSlot, ff, cloth.vertices, cloth.uvs, session.frockIndices(), &cloth.normals, opt.wireframe);
+                    if (!session.tieIndices().empty()) {
+                        RenderFrame tf = frame;
+                        tf.fabricMaterial = SchoolUniformGarments::tieRenderMaterial(session.uniformConfigView(), us);
+                        pipeline_.drawMesh(kTieSlot, tf, cloth.vertices, cloth.uvs, session.tieIndices(), &cloth.normals, opt.wireframe);
+                    }
                 } else {
                     pipeline_.drawMesh(kGarmentSlot, frame, cloth.vertices, cloth.uvs, cloth.indices, &cloth.normals, opt.wireframe);
                 }
@@ -204,9 +219,30 @@ private:
     static constexpr int kSareeSlot = 3;
     static constexpr int kPetticoatSlot = 4;
     static constexpr int kAccessorySlot = 5;
+    static constexpr int kTieSlot = 6;
     static constexpr int kMarkerSlot = 20;
+    static constexpr int kDiagSlot = 30;   // 30..33: collision diagnostic overlay
     static constexpr int kInspectSlot = 21;
     static constexpr int kInspectLineSlot = 22;
+
+    // Collision diagnostic overlay: genuine crossings red, opening events yellow, outside-surface proximity (and
+    // ambiguous) blue, blouse open-boundary vertices white.
+    void drawCollisionDiagnostic(const SimulationSession& session, RenderFrame frame, const GarmentMesh& cloth) {
+        const auto& d = session.collisionDiagnostic();
+        auto draw = [&](const GarmentDetails& det, Vec3 color, int slot) {
+            GarmentDetails::Meshes m;
+            det.build(cloth.vertices, cloth.normals, m);
+            FabricRenderMaterial mat = FabricRenderMaterial::getPreset(FabricVisualPreset::CUSTOM);
+            mat.baseColor = color; mat.roughness = 0.5f; mat.skinShading = false;
+            frame.fabricMaterial = mat;
+            const GarmentMesh& mesh = m.byMaterial[0];
+            if (!mesh.indices.empty()) pipeline_.drawMesh(slot, frame, mesh.vertices, mesh.uvs, mesh.indices, &mesh.normals, false);
+        };
+        draw(d.crossingMarkers, Vec3(0.95f, 0.08f, 0.08f), kDiagSlot);
+        draw(d.openingMarkers, Vec3(0.98f, 0.85f, 0.10f), kDiagSlot + 1);
+        draw(d.outsideMarkers, Vec3(0.15f, 0.45f, 0.98f), kDiagSlot + 2);
+        draw(d.boundaryMarkers, Vec3(0.95f, 0.95f, 0.95f), kDiagSlot + 3);
+    }
 
     void drawMarkers(const SimulationSession& session, RenderFrame frame, const GarmentMesh& cloth) {
         GarmentDetails::Meshes m;

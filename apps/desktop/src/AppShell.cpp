@@ -244,6 +244,7 @@ void AppShell::renderCharacterStudio(SimulationSession& session) {
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - inspectorWidth_ + 4.0f, vp->WorkPos.y + 60.0f), cond);
     ImGui::SetNextWindowSize(ImVec2(inspectorWidth_ - 8.0f, showOutfitTab_ ? 700.0f : 560.0f), cond);
     if (showOutfitTab_) ImGui::SetNextWindowCollapsed(false, ImGuiCond_Always);
+    else if (collapseStudioAtStart_) ImGui::SetNextWindowCollapsed(true, ImGuiCond_Always);
     ImGui::Begin("Character & Garment Studio");
     MotionController& motion = session.motion();
     const CharacterAsset& character = session.character();
@@ -309,8 +310,8 @@ void AppShell::renderCharacterStudio(SimulationSession& session) {
         }
         if (ImGui::BeginTabItem("Garment")) {
             const GarmentKind kinds[] = {GarmentKind::SetInSleeveTee, GarmentKind::FittedTee, GarmentKind::Blouse, GarmentKind::SareeBlouse,
-                                         GarmentKind::SareeOutfit, GarmentKind::Jeans, GarmentKind::DenimShorts, GarmentKind::RevisedSkirt,
-                                         GarmentKind::Skirt, GarmentKind::LegacyShell};
+                                         GarmentKind::SareeOutfit, GarmentKind::Jeans, GarmentKind::DenimShorts, GarmentKind::BoxerShorts, GarmentKind::Briefs, GarmentKind::RevisedSkirt,
+                                         GarmentKind::Skirt, GarmentKind::SchoolUniform, GarmentKind::LegacyShell};
             for (GarmentKind k : kinds) {
                 if (ImGui::RadioButton(garmentKindName(k), session.garmentKind() == k)) {
                     session.selectGarment(k, true);
@@ -333,6 +334,61 @@ void AppShell::renderCharacterStudio(SimulationSession& session) {
                 if (ImGui::Combo("Cloth quality", &quality, qualities, IM_ARRAYSIZE(qualities))) session.setAccurateCloth(quality == 1);
             }
             ImGui::TextWrapped("%s", session.status().c_str());
+            if (session.isSchoolUniform() && ImGui::CollapsingHeader("Sri Lankan-style school uniform", ImGuiTreeNodeFlags_DefaultOpen)) {
+                // A configurable Sri Lankan-style design (not an official uniform of any school); colours vary by school.
+                SchoolUniformConfig& u = session.uniformConfig();
+                SchoolUniformRenderStyle& us = session.uniformStyle();
+                ImGui::TextDisabled("Garment (applies on Re-build)");
+                ImGui::SliderFloat("Sleeve length (underarm, m)", &u.sleeveLength, 0.04f, 0.25f, "%.3f");
+                ImGui::SliderFloat("Skirt length (0: below the knee, m)", &u.skirtLength, 0.0f, 0.75f, "%.3f");
+                ImGui::SliderFloat("Skirt fullness (waist gathering ratio)", &u.gather, 1.0f, 3.0f, "%.2f");
+                ImGui::SliderFloat("Chest ease", &u.chestEase, 0.04f, 0.20f, "%.2f");
+                ImGui::SliderFloat("Waist ease", &u.waistEase, 0.04f, 0.20f, "%.2f");
+                ImGui::SliderFloat("Collar height (m)", &u.collarHeight, 0.02f, 0.05f, "%.3f");
+                ImGui::SliderFloat("Front neck depth (m)", &u.frontNeckDepth, 0.05f, 0.12f, "%.3f");
+                ImGui::SliderInt("Buttons", &u.buttons, 3, 8);
+                ImGui::Checkbox("Closed placket (off: sewn at the buttons only)", &u.closedPlacket);
+                {
+                    int mode = static_cast<int>(u.collision);
+                    const char* names[] = {"Legacy hull", "Arm-side rule (old workaround)", "Exterior hull (default)"};
+                    if (ImGui::Combo("Body collision", &mode, names, 3)) u.collision = static_cast<clo3d::SchoolUniformConfig::Collision>(mode);
+                    if (u.collision == clo3d::SchoolUniformConfig::Collision::Exterior) {
+                        ImGui::Checkbox("Tie / head triangle contacts", &u.tieHeadContacts);
+                        ImGui::Checkbox("Hand / skirt triangle contacts (slow, experimental)", &u.handContacts);
+                    }
+                }
+                ImGui::Checkbox("School tie", &u.tie);
+                if (u.tie) {
+                    ImGui::SliderFloat("Tie length (m)", &u.tieLength, 0.30f, 0.50f, "%.3f");
+                    ImGui::SliderFloat("Tie width (m)", &u.tieWidth, 0.05f, 0.10f, "%.3f");
+                    ImGui::SliderFloat("Knot width (m)", &u.tieKnotWidth, 0.025f, 0.050f, "%.3f");
+                    ImGui::SliderFloat("Knot length (m)", &u.tieKnotLength, 0.030f, 0.060f, "%.3f");
+                    ImGui::SliderFloat("Tie angle (deg, placed)", &u.tieAngleDeg, -30.0f, 30.0f, "%.0f");
+                    if (ImGui::BeginCombo("Tie fabric", FabricPresets::get(u.tieFabric).name)) {
+                        for (size_t i = 0; i < kFabricPresetCount; ++i) {
+                            const FabricPresetId id = static_cast<FabricPresetId>(i);
+                            if (ImGui::Selectable(FabricPresets::get(id).name, id == u.tieFabric)) u.tieFabric = id;
+                        }
+                        ImGui::EndCombo();
+                    }
+                }
+                if (ImGui::Button("Re-build uniform", ImVec2(-1, 0)) && !session.fitting()) { session.selectGarment(GarmentKind::SchoolUniform, true); applyFabricLook(session); }
+                ImGui::TextDisabled("Appearance (live, render only)");
+                ImGui::ColorEdit3("Frock white shade", &us.frockColor.x);
+                ImGui::SliderFloat("Frock roughness", &us.frockRoughness, 0.5f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Weave scale (mm)", &us.weaveScaleMm, 0.2f, 2.0f, "%.2f");
+                ImGui::Checkbox("Fold shading (white fabric)", &viewOptions_.foldShading);
+                ImGui::ColorEdit3("Tie colour", &us.tieColor.x);
+                const char* pats[] = {"Plain", "Diagonal stripes", "Small check"};
+                ImGui::Combo("Tie pattern", &us.tiePattern, pats, 3);
+                if (us.tiePattern > 0) {
+                    ImGui::ColorEdit3("Stripe colour", &us.tieStripeColor.x);
+                    ImGui::SliderFloat("Stripe width (m)", &us.tieStripeWidth, 0.002f, 0.02f, "%.3f");
+                    ImGui::SliderFloat("Stripe period (m)", &us.tieStripePeriod, 0.01f, 0.06f, "%.3f");
+                }
+                ImGui::SliderFloat("Tie roughness", &us.tieRoughness, 0.2f, 1.0f, "%.2f");
+                if (session.uniformBuildMs() > 0.0) ImGui::Text("Pattern + mesh build %.0f ms", session.uniformBuildMs());
+            }
             const SewnGarment& sewn = session.sewnGarment();
             if (session.garmentKind() != GarmentKind::LegacyShell) {
                 const Garment& p = session.pattern();
@@ -777,7 +833,9 @@ void AppShell::renderContextInspector(
         }
 
         ImGui::Separator();
-        constructionTree_.render(GarmentType::T_SHIRT, ConstructionGraph{});
+        // The garment actually simulated (a fixed T-shirt label was shown for every garment before).
+        if (session_) constructionTree_.render(std::string(garmentKindName(session_->garmentKind())), ConstructionGraph{});
+        else constructionTree_.render(GarmentType::T_SHIRT, ConstructionGraph{});
     }
 }
 
@@ -1093,6 +1151,16 @@ void AppShell::renderOutfitTab(SimulationSession& session) {
         ImGui::Checkbox("Show tuck / pin attachments", &viewOptions_.showAttachments);
         ImGui::Checkbox("Show saree (off: petticoat layer inspection)", &viewOptions_.showSaree);
         ImGui::Checkbox("Show petticoat", &viewOptions_.showPetticoat);
+        if (ImGui::Checkbox("Collision diagnostics (saree / blouse)", &viewOptions_.collisionDiagnostics)) {
+            session.collisionDiagnostics() = viewOptions_.collisionDiagnostics;
+            if (viewOptions_.collisionDiagnostics) session.refreshCollisionDiagnostic();
+        }
+        if (viewOptions_.collisionDiagnostics) {
+            const auto& d = session.collisionDiagnostic();
+            ImGui::TextWrapped("Original under-blouse metric: %zu particles (limit 2%%). Of these: %zu genuine crossings (red, deepest %.1f mm), "
+                               "%zu at openings (yellow), %zu outside the blouse surface (blue), %zu ambiguous. White: %zu blouse open-boundary vertices.",
+                               d.original, d.crossing, d.deepestCrossingMm, d.opening, d.outside, d.ambiguous, d.boundaryVertices);
+        }
     }
 
     if (ImGui::CollapsingHeader("Save / load outfit")) {

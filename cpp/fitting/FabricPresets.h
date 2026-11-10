@@ -21,8 +21,8 @@
 namespace clo3d {
 
 enum class FabricPresetId { CottonJersey = 0, Denim = 1, WovenBlouse = 2, SilkLike = 3, CottonSaree = 4, SyntheticSaree = 5,
-                            CottonPetticoat = 6, ZariBorder = 7 };
-constexpr size_t kFabricPresetCount = 8;
+                            CottonPetticoat = 6, ZariBorder = 7, SchoolCotton = 8, TieWoven = 9 };
+constexpr size_t kFabricPresetCount = 10;
 
 // Procedural weave drawn by the cloth shader in pattern space (UVs are pattern coordinates in metres).
 enum class WeavePattern { None = 0, Knit = 1, Twill = 2, Plain = 3 };
@@ -132,6 +132,27 @@ public:
             zari.roughness = 0.35f; zari.sheen = 0.50f;
             zari.weave = WeavePattern::Twill; zari.weaveScaleMm = 0.6f; zari.weaveStrength = 0.15f;
             zari.threadColor = Vec3(0.80f, 0.62f, 0.25f);
+
+            // School uniform (SCHOOL_UNIFORM_IMPLEMENTATION_REPORT.md). Estimated: a plain-weave cotton / poly-cotton
+            // uniform fabric (~130 g/m^2, firmer than the blouse fabric) and a woven tie (~200 g/m^2 incl. interlining,
+            // stiff in bending). Not calibrated; no measured textile is represented.
+            FabricPreset& uniform = p[8];
+            uniform.id = FabricPresetId::SchoolCotton;
+            uniform.name = "White school-uniform cotton (estimated)";
+            uniform.density = 0.13f; uniform.stretchStiffness = 3500.0f; uniform.bendingStiffness = 6e-6f; uniform.friction = 0.3f;
+            uniform.baseColor = Vec3(0.93f, 0.93f, 0.91f);
+            uniform.roughness = 0.86f; uniform.sheen = 0.18f;
+            uniform.weave = WeavePattern::Plain; uniform.weaveScaleMm = 0.6f; uniform.weaveStrength = 0.10f;
+            uniform.threadColor = Vec3(0.88f, 0.88f, 0.86f);
+
+            FabricPreset& tie = p[9];
+            tie.id = FabricPresetId::TieWoven;
+            tie.name = "Woven tie fabric with interlining (estimated)";
+            tie.density = 0.20f; tie.stretchStiffness = 6000.0f; tie.bendingStiffness = 4e-5f; tie.friction = 0.3f;
+            tie.baseColor = Vec3(0.08f, 0.16f, 0.42f);
+            tie.roughness = 0.55f; tie.sheen = 0.30f;
+            tie.weave = WeavePattern::Twill; tie.weaveScaleMm = 0.8f; tie.weaveStrength = 0.15f;
+            tie.threadColor = Vec3(0.08f, 0.16f, 0.42f);
             return p;
         }();
         return presets;

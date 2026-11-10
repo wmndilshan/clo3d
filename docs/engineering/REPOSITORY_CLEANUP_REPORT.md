@@ -94,7 +94,11 @@ Two exact-duplicate groups (SHA-256), both inside `artifacts/images/`: 5 × 4,07
 - **Initialized:** `git init -b main` (Git 2.45.1); the repository was **newly created**.
 - **Remotes:** none (none added).
 - **Branch:** `main`, with no commits.
-- **Not run:** no commit, push, pull, reset, clean or rebase.
+- **Not run by the cleanup:** no commit, push, pull, reset, clean or rebase.
+- **After staging, by the repository owner (not part of the cleanup):**
+  - commit `1b16707` ("Iniitial setup and editor and agentic tool kit", wmndilshan, 2026-11-06 05:25 +0530), containing exactly the 678 staged files;
+  - remote `origin` added (`https://github.com/wmndilshan/clo3d.git`); this clone has no remote-tracking refs.
+- **Staged on top of that commit, not committed:** the three documents updated with the final test results (`PROJECT_STATE.md`, `PETTICOAT_AND_SAREE_TUCK.md`, this report).
 
 ## 11. Staging summary (`git diff --cached`)
 **676 files staged, all additions (A); no modifications or deletions (new repository).**
@@ -126,10 +130,40 @@ Two exact-duplicate groups (SHA-256), both inside `artifacts/images/`: 5 × 4,07
 **Untracked, not ignored:** none at staging time.
 
 ## 12. Build verification
-_Pending the active CTest run. Recorded below when it completes._
+**Full run (started before the cleanup, same source tree; the cleanup changed no source, CMake or test file):**
+- `cmake -S . -B build`: rc = 0.
+- `cmake --build build -j 6`: rc = 0.
+- `ctest --test-dir build -N`: 47 tests.
+
+**After the cleanup (no process running):**
+- `cmake -S . -B build`: rc = 0.
+- `cmake --build build -j 6`: rc = 0, 5 s, no target recompiled.
+- Desktop smoke test, `build/apps/desktop/clo3d_desktop.exe --smoke-frames 3 --wait-fit --view3d`: `SMOKE frames=3 fitted=1 fit_steps=420 seam_gap_mm=0.0341 inside_body=0/1722`.
 
 ## 13. Test verification
-_Pending the active CTest run. Recorded below when it completes._
+Command: `ctest --test-dir build -E test_backend_client_live_server --timeout 6000 -j 3`.
+
+**Result: rc = 8, 45 of 46 passed, 1 failed, 3,579 s.** The live-server test is registered DISABLED and was excluded.
+
+| Test | Result |
+|---|---|
+| `test_saree_nivi_motion_cloth` | Passed (1,616 s) |
+| `test_saree_kandyan_motion_cloth` | Passed (2,168 s), with the 2026-11-06 waiver list |
+| `test_saree_outfit`, `test_saree_blouse`, `test_draped_textiles`, `test_cloth_triangle_collision`, `test_body_measurements`, `desktop_smoke` | Passed |
+| All earlier garment, physics, GPU, avatar and shader tests | Passed |
+| **`test_layered_outfit`** | **Failed** (exit 0xc0000409: a `CLO3D_CHECK` abort, after 59 s) |
+
+**Failure diagnosis** (each section rerun on its own):
+- `petticoat`, `format`, `materials` and `async` pass.
+- `layered` fails at `test_layered_outfit.cpp:94`: `move < 1e-6f && sim.kinematicClothAttachments() == s.clothAttachments.size()`.
+- Measured: 1 of the 172 Nivi tuck vertices sits **10.000 mm** from its draped position after `GarmentSimulation::setupSewn`. That is exactly one step of `resolveInitialPenetration`, which marches unsettled vertices out of the body in 1 cm steps before the kinematic attachments record their offsets. The attachment then holds the marched position.
+- So the test's claim (the drape is reproduced exactly at setup) is false for that one vertex.
+- This is a defect of the 2026-11-06 generalized-draping work, **not caused by the cleanup**. Fixing it changes the initial outfit geometry, which is out of scope here. Two possible fixes:
+  - skip the march for cloth-attached particles;
+  - or compute the attachment offsets before the march and then re-measure.
+- The saree motion results in `GENERALIZED_DRAPING_VALIDATION.md` were measured with this behaviour.
+
+**Python tests:** not run in this mission. Only documentation, Git configuration and generated outputs changed; no Python source changed.
 
 ## 14. Remaining concerns
 - **Repository size:** `docs/engineering/images/` holds 41 uncompressed PNGs (3.8–5.9 MB each, about 161 MB). Consider compressing them losslessly or tracking them with Git LFS before publishing.

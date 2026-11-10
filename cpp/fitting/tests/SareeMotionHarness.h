@@ -13,6 +13,7 @@
 //   instability: particles faster than 5 m/s (self-collision blow-ups), max speed, non-finite particles.
 #include "MotionClothHarness.h"
 #include "fitting/SareeOutfit.h"
+#include "physics/LayerPenetrationClassifier.h"
 #include <map>
 #include <unordered_map>
 
@@ -35,6 +36,12 @@ struct SareeMotionResult {
     float tuckStretch = 0, tuckStretchT = 0, tuckStretchMax = 0;
     size_t penetrating = 0; float penetratingT = 0, depth = 0, depthT = 0, meanDepth = 0;
     size_t underBlouse = 0, underBlouseAtOpening = 0; float underBlouseT = 0;
+    // Supplemental (reported, not gated): classification of the original metric's particles at its worst frame, and the
+    // largest number of true crossings (body side of an interior blouse face / edge) over the clip.
+    size_t ubCrossingAtWorst = 0, ubBoundaryAtWorst = 0, ubOutsideAtWorst = 0, ubBridgingAtWorst = 0, ubCrossingMax = 0; float ubCrossingMaxT = 0;
+    size_t ubAmbiguousAtWorst = 0, ubBoundaryMax = 0, ubOutsideMax = 0; float ubBoundaryMaxT = 0, ubOutsideMaxT = 0;
+    float ubCrossingDepth = 0, ubCrossingDepthT = 0;   // deepest genuine crossing (m) over the clip
+    std::vector<std::pair<uint32_t, LayerClassification>> ubRecords;   // per particle, at the original metric's worst frame
     float palluDistance = 0, palluDistanceT = 0, palluInitial = 0;
     float pleatSpreadInitial = 0, pleatSpreadMax = 0;
     float maxSpeed = 0;
@@ -77,6 +84,11 @@ public:
             for (const auto& [key, n] : ec) if (n == 1) { blouseBoundary_[key >> 32] = 1; blouseBoundary_[key & 0xffffffffu] = 1; }
             // Sewn seam vertices are interior (their edge counts are per panel).
             for (const auto& sp : ob.garment.sewn.sewing) if (sp.a < nbl && sp.b < nbl) { blouseBoundary_[sp.a] = 0; blouseBoundary_[sp.b] = 0; }
+            for (size_t t = 0; t + 2 < I.size(); t += 3) if (I[t] < nbl) blouseTris_.push_back({I[t], I[t + 1], I[t + 2]});
+            classifier_.setup(blouseTris_);
+            std::vector<uint32_t> seam;
+            for (const auto& sp : ob.garment.sewn.sewing) if (sp.a < nbl && sp.b < nbl) { seam.push_back(sp.a); seam.push_back(sp.b); }
+            classifier_.markInterior(seam);
         }
         // Pallu at the shoulder: the band columns nearest the shoulder u; pleat particles at mid-height.
         const SareeFabricPanel& p = ob.drape.panel;
@@ -176,7 +188,9 @@ public:
             return (x * 73856093) ^ (y * 19349663) ^ (z * 83492791);
         };
         for (uint32_t i = 0; i < nbl; ++i) grid[key(s.positions[i], 0, 0, 0)].push_back(i);
-        size_t under = 0, underAtOpening = 0;
+        size_t under = 0, underAtOpening = 0, ubCrossing = 0, ubBoundary = 0, ubOutside = 0, ubBridging = 0, ubAmbiguous = 0;
+        float ubDepth = 0.0f;
+        std::vector<std::pair<uint32_t, LayerClassification>> frameRecords;
         for (uint32_t i = nb; i < ne; ++i) {
             const Vec3& p = s.positions[i];
             bool bad = false, opening = false;
@@ -190,9 +204,33 @@ public:
                         break;
                     }
             }
-            if (bad) { ++under; if (opening) ++underAtOpening; }
+            if (bad) {
+                ++under; if (opening) ++underAtOpening;
+                // Supplemental classification (LayerPenetrationClassifier; UNDER_BLOUSE_CLASSIFICATION_ANALYSIS.md).
+                const LayerClassification lc = classifier_.classify(p, s.positions, [&](const Vec3& q) {
+                    const BodyContact bq = collider.closest(q);
+                    return bq.found ? bq.normal : Vec3(0.0f);
+                });
+                switch (lc.relation) {
+                    case LayerRelation::Crossing: ++ubCrossing; ubDepth = std::max(ubDepth, -lc.signedDistance); break;
+                    case LayerRelation::Opening: ++ubBoundary; break;
+                    case LayerRelation::Outside: ++ubOutside; break;
+                    default: ++ubAmbiguous; break;
+                }
+                if (lc.triangle >= 0) { const BodyContact bq = collider.closest(lc.closest); if (bq.found && bq.signedDistance > 0.02f) ++ubBridging; }
+                frameRecords.push_back({i, lc});
+            }
         }
-        if (under > r.underBlouse) { r.underBlouse = under; r.underBlouseT = t; r.underBlouseAtOpening = underAtOpening; }
+        if (under > r.underBlouse) {
+            r.underBlouse = under; r.underBlouseT = t; r.underBlouseAtOpening = underAtOpening;
+            r.ubCrossingAtWorst = ubCrossing; r.ubBoundaryAtWorst = ubBoundary; r.ubOutsideAtWorst = ubOutside; r.ubBridgingAtWorst = ubBridging;
+            r.ubAmbiguousAtWorst = ubAmbiguous;
+            r.ubRecords = frameRecords;
+        }
+        if (ubCrossing > r.ubCrossingMax) { r.ubCrossingMax = ubCrossing; r.ubCrossingMaxT = t; }
+        if (ubBoundary > r.ubBoundaryMax) { r.ubBoundaryMax = ubBoundary; r.ubBoundaryMaxT = t; }
+        if (ubOutside > r.ubOutsideMax) { r.ubOutsideMax = ubOutside; r.ubOutsideMaxT = t; }
+        if (ubDepth > r.ubCrossingDepth) { r.ubCrossingDepth = ubDepth; r.ubCrossingDepthT = t; }
         const float pd = palluDistance(s, J, shoulderSide);
         if (pd > r.palluDistance) { r.palluDistance = pd; r.palluDistanceT = t; }
         r.pleatSpreadMax = std::max(r.pleatSpreadMax, pleatSpread(s, J));
@@ -202,6 +240,8 @@ private:
     const OutfitBuild& ob_;
     std::vector<size_t> sareeC_, blouseC_, petticoatC_, tuckC_;
     std::vector<uint8_t> blouseBoundary_;
+    std::vector<std::array<uint32_t, 3>> blouseTris_;
+    LayerPenetrationClassifier classifier_;
     std::vector<uint32_t> shoulder_, pleat_;
 };
 
@@ -249,10 +289,12 @@ inline void printSaree(const char* tag, const std::string& clip, const SareeMoti
     std::string name = clip;
     for (char& c : name) if (c == ' ') c = '_';
     std::printf("SAREE %s clip=%s within=%d known=%d finite=%d nonfinite=%zu saree_p95=%.3f@%.2fs saree_max=%.2f tuck_p95=%.2f@%.2fs tuck_max=%.2f "
-                "penetrating=%zu/%zu@%.2fs depth_mm=%.2f@%.2fs mean_depth_mm=%.2f under_blouse=%zu@%.2fs(at_opening %zu) pallu_m=%.3f(init %.3f)@%.2fs "
+                "penetrating=%zu/%zu@%.2fs depth_mm=%.2f@%.2fs mean_depth_mm=%.2f under_blouse=%zu@%.2fs(at_opening %zu) ub_class=crossing:%zu,boundary:%zu,outside:%zu,ambiguous:%zu,blouse_off_body:%zu ub_crossing_max=%zu@%.2fs ub_crossing_depth_mm=%.1f@%.2fs ub_boundary_max=%zu@%.2fs ub_outside_max=%zu@%.2fs pallu_m=%.3f(init %.3f)@%.2fs "
                 "pleat_spread_m=%.3f(init %.3f) blouse_gap_mm=%.2f@%.2fs blouse_p95=%.3f petticoat_gap_mm=%.2f petticoat_p95=%.3f fast=%zu speed_max=%.2f step_ms=%.1f\n",
                 tag, name.c_str(), within, known, r.finite, r.nonFinite, r.sareeP95, r.sareeP95T, r.sareeMax, r.tuckStretch, r.tuckStretchT, r.tuckStretchMax,
-                r.penetrating, r.sareeParticles, r.penetratingT, r.depth * 1000.0f, r.depthT, r.meanDepth * 1000.0f, r.underBlouse, r.underBlouseT, r.underBlouseAtOpening,
+                r.penetrating, r.sareeParticles, r.penetratingT, r.depth * 1000.0f, r.depthT, r.meanDepth * 1000.0f, r.underBlouse, r.underBlouseT, r.underBlouseAtOpening, r.ubCrossingAtWorst, r.ubBoundaryAtWorst, r.ubOutsideAtWorst,
+                r.ubAmbiguousAtWorst, r.ubBridgingAtWorst, r.ubCrossingMax, r.ubCrossingMaxT, r.ubCrossingDepth * 1000.0f, r.ubCrossingDepthT,
+                r.ubBoundaryMax, r.ubBoundaryMaxT, r.ubOutsideMax, r.ubOutsideMaxT,
                 r.palluDistance, r.palluInitial, r.palluDistanceT, r.pleatSpreadMax, r.pleatSpreadInitial, r.blouseGap * 1000.0f, r.blouseGapT,
                 r.blouseP95, r.petticoatGap * 1000.0f, r.petticoatP95, r.fastParticlesWorst, r.maxSpeed, r.stepMs);
     std::fflush(stdout);
