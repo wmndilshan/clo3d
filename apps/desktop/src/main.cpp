@@ -38,6 +38,7 @@ namespace {
 //   --garment dupatta|shawl (saree blouse + accessory), --accessory dupatta|shawl (with the saree), --legacy-outfit,
 //   --no-petticoat, --hide-saree (petticoat layer inspection), --sync-outfit (build on the main thread)
 //   --garment school_uniform | school_uniform_notie, --no-fold-shading
+//   --garment boxer_shorts (GARMENT_LIBRARY_UNDERWEAR.md), --garment briefs (BRIEFS_IMPLEMENTATION_AND_VALIDATION.md)
 struct LaunchOptions {
     int smokeFrames = -1;
     bool waitFit = false;
@@ -184,6 +185,8 @@ int main(int argc, char** argv) {
     else if (launch.garment == "tee") simulation.selectGarment(clo3d::GarmentKind::FittedTee, true);
     else if (launch.garment == "jeans") simulation.selectGarment(clo3d::GarmentKind::Jeans, true);
     else if (launch.garment == "shorts") simulation.selectGarment(clo3d::GarmentKind::DenimShorts, true);
+    else if (launch.garment == "boxer_shorts") simulation.selectGarment(clo3d::GarmentKind::BoxerShorts, true);
+    else if (launch.garment == "briefs") simulation.selectGarment(clo3d::GarmentKind::Briefs, true);
     else if (launch.garment == "blouse") simulation.selectGarment(clo3d::GarmentKind::Blouse, true);
     else if (launch.garment == "school_uniform" || launch.garment == "school_uniform_notie") {
         simulation.uniformConfig().tie = launch.garment == "school_uniform";

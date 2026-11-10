@@ -1,5 +1,7 @@
 # School Uniform: Triangle-Level Body/Cloth Contacts
 
+> **Update 2026-11-09.** Hand contacts got a feasibility filter: only hand vertices with at least 6 mm clearance to the rest of the body. That clears Walk, Pop hits and Squat, but Mandiya, Moonwalk and Spin go over the 15 mm seam-gap limit at about 3× the step time, so hand contacts stay off. The kinematic tie knot now takes part in the head/neck group. Details: `SCHOOL_UNIFORM_HAND_SKIRT_CONTACT_FEASIBILITY.md`, `SCHOOL_UNIFORM_TIE_REMAINING_FAILURES.md`.
+
 Status on 2026-11-08. Particle projection keeps cloth *particles* out of the body. A body feature narrower than the particle spacing, such as a finger or the edge of a hand, can pass through a cloth triangle between its particles, and the chin can cut the tie. `test_arm_cloth_intersection` already showed this: 52 intersecting pairs with vertex penetration 0. This is the response that resolves such crossings.
 
 Code: `cpp/fitting/BodyClothTriangleContact.h`; wiring in `GarmentSimulation` (`ClothSimSettings::bodyTriangleGroups`); garment groups in `SchoolUniformGarments::build`. Tests: `test_body_collision_contacts`.

@@ -27,6 +27,7 @@ struct TieResult {
     float maxKnotDrift = 0, maxCrossingFraction = 0, maxSpeed = 0, maxSwingDeg = 0;
     size_t maxCrossing = 0, maxOpening = 0, maxAmbiguous = 0, maxInsideBody = 0;
     size_t maxCrossingUnconfirmed = 0;   // classifier crossings before layer-parity confirmation, worst frame (reported, not gated)
+    size_t maxCrossingUncovered = 0;     // of those, nothing between them and the body but not covered by the frock, worst frame
     size_t crossingFrames = 0, frames = 0, finalCrossing = 0;
     size_t crossingBodice = 0, crossingSleeve = 0, crossingSkirt = 0, crossingCollar = 0;   // at the worst crossing frame
     size_t openingBodice = 0, openingSleeve = 0, openingSkirt = 0, openingCollar = 0;       // at the worst opening frame: the edge's panel
@@ -86,7 +87,9 @@ public:
         knot_.clear(); blade_.clear();
         tip_ = tie0_;
         for (size_t i = tie0_; i < nv_; ++i) {
-            (att[i] ? knot_ : blade_).push_back(i);
+            // Knot: the attached rows at the top. Attached particles further down (an optional tie clip) stay in the blade,
+            // so the blade count and knot drift keep their meaning.
+            (att[i] && s.flatMesh.vertices[i].y >= -knotLength - 1e-5f ? knot_ : blade_).push_back(i);
             if (s.flatMesh.vertices[i].y < s.flatMesh.vertices[tip_].y) tip_ = i;   // pointed tip (lowest in the pattern)
         }
         r_.knot = knot_.size();
@@ -126,11 +129,13 @@ public:
         // count a rigid torso turn as drift).
         const float drift = std::abs(glm::length(knotCentre(P) - P[anchor_]) - glm::length(restOffset_));
         if (drift > r_.maxKnotDrift) { r_.maxKnotDrift = drift; r_.maxDriftTime = t; }
-        size_t crossing = 0, opening = 0, ambiguous = 0, inside = 0, classifierCrossing = 0;
+        size_t crossing = 0, opening = 0, ambiguous = 0, inside = 0, classifierCrossing = 0, uncovered = 0;
         size_t byPanel[4] = {0, 0, 0, 0};   // bodice, sleeve, skirt, collar
         size_t openPanel[4] = {0, 0, 0, 0};
         float openDistance = 0.0f;
         const auto outward = [&](const Vec3& q) { const BodyContact c = collider.closest(q); return c.found ? c.normal : Vec3(0.0f); };
+        // Frock orientation for the winding number, once, from the first measured frame (the fitted state at the clip start).
+        if (!classifier_.oriented()) classifier_.orientComponents(P, outward);
         for (size_t i : blade_) {
             const BodyContact ct = collider.closest(P[i]);
             if (ct.found && ct.signedDistance < 0.0f) ++inside;
@@ -163,19 +168,41 @@ public:
                 // one triangle's normal and is wrong beside sharp gather folds. A particle behind the frock has no frock
                 // surface (or an even number, through a fold) between it and its nearest body point; one in front has an
                 // odd number. Only confirmed crossings count; the classifier's own count is kept as crossingUnconfirmed.
+                // Covered: a particle behind the frock also has the frock outside it, an odd number of frock surfaces on
+                // the ray from its nearest body point through it and on (0.5 m). One beside or in front of the garment
+                // (a blade swinging out, or up in front of the collar) has none, though nothing lies between it and the
+                // body either (test_layer_penetration_classifier "covered vs beside"; SCHOOL_UNIFORM_FINAL_TIE_RELIABILITY.md).
+                // Covered, by the frock's generalized winding number (2026-11-10, SCHOOL_UNIFORM_RELIABILITY_FINAL.md): > 0.5
+                // inside the garment shell, < 0.5 beside it, in front of it or beyond an opening. It replaces the outward
+                // ray parity of the previous phase (Cover::OutwardRay, kept for comparison), which an open boundary can
+                // flip: a ray entering a flared skirt and leaving through the hem (test_layer_penetration_classifier "open
+                // hem ray artifact").
                 const BodyContact bp = collider.closest(P[i]);
                 const int layers = confirmByLayers && bp.found ? classifier_.layersBetween(P[i], bp.point, P) : 0;
+                const int out = bp.found ? classifier_.layersAlongRay(P[i], P[i] - bp.point, 0.5f, P) : 1;
+                const double w = classifier_.windingNumber(P[i], P);
+                const bool covered = cover == Cover::None ? true : cover == Cover::OutwardRay ? (out % 2 == 1) : (w > 0.5);
                 ++classifierCrossing;
                 if (trace) {
                     const Vec3 prev = i - tie0_ < lastTie_.size() ? lastTie_[i - tie0_] : P[i];
                     const BodyContact bq = collider.closest(lc.closest);
+                    const auto& ft = frockTris_[lc.triangle];
+                    const Vec3 vq = (V[ft[0]] + V[ft[1]] + V[ft[2]]) / 3.0f;   // local frock velocity at the closest triangle
+                    // Identity of the frock layers crossed toward the body: panel of each triangle hit.
+                    std::string inPanels;
+                    if (bp.found)
+                        for (const auto& f : frockTris_)
+                            if (clothcollision::segmentTriangle(P[i], bp.point, P[f[0]], P[f[1]], P[f[2]]) >= 0.0f) inPanels += std::to_string(panel_[f[0]]) + ",";
                     std::printf("TIECROSS t=%.3f i=%zu p=(%.4f %.4f %.4f) prev=(%.4f %.4f %.4f) tri=%d region=%d panel=%u q=(%.4f %.4f %.4f) n=(%.3f %.3f %.3f) "
-                                "sd_mm=%.2f agree=%.2f dist_mm=%.2f body_sd_p_mm=%.2f body_sd_q_mm=%.2f layers_to_body=%d\n",
+                                "sd_mm=%.2f agree=%.2f dist_mm=%.2f body_sd_p_mm=%.2f body_sd_q_mm=%.2f layers_out=%d layers_to_body=%d winding=%.3f "
+                                "v_tie=(%.2f %.2f %.2f) v_frock=(%.2f %.2f %.2f) in_layer_contact=%d body_layers=[%s] confirmed=%d\n",
                                 t, i, P[i].x, P[i].y, P[i].z, prev.x, prev.y, prev.z, lc.triangle, lc.region, panel_[frockTris_[lc.triangle][0]], lc.closest.x, lc.closest.y,
                                 lc.closest.z, lc.normal.x, lc.normal.y, lc.normal.z, lc.signedDistance * 1000.0f, lc.normalAgreement, lc.distance * 1000.0f,
-                                bp.signedDistance * 1000.0f, bq.signedDistance * 1000.0f, layers);
+                                bp.signedDistance * 1000.0f, bq.signedDistance * 1000.0f, out, layers, w, V[i].x, V[i].y, V[i].z, vq.x, vq.y, vq.z,
+                                lc.distance < kTieLayerThickness ? 1 : 0, inPanels.c_str(), (layers % 2 == 0 && covered) ? 1 : 0);
                 }
                 if (layers % 2 == 1) continue;   // in front of the frock: not a crossing
+                if (!covered) { ++uncovered; continue; }   // not covered by the frock: beside it, not behind it
                 ++crossing;
                 r_.maxCrossingDepth = std::max(r_.maxCrossingDepth, -lc.signedDistance);
                 const uint32_t pan = panel_[frockTris_[lc.triangle][0]];
@@ -197,6 +224,7 @@ public:
         if (trace) lastTie_.assign(P.begin() + tie0_, P.begin() + nv_);
         r_.maxAmbiguous = std::max(r_.maxAmbiguous, ambiguous);
         r_.maxCrossingUnconfirmed = std::max(r_.maxCrossingUnconfirmed, classifierCrossing);
+        r_.maxCrossingUncovered = std::max(r_.maxCrossingUncovered, uncovered);
         r_.maxInsideBody = std::max(r_.maxInsideBody, inside);
         // Swing: angle between knot -> blade tip and the torso's downward axis (neck -> pelvis).
         const Vec3 down = glm::normalize(J[kPelvis] - J[kNeck]);
@@ -206,6 +234,12 @@ public:
     const TieResult& result() const { return r_; }
     bool trace = false;   // diagnostic: print every crossing particle per frame (TIECROSS lines); off by default
     bool confirmByLayers = true;  // crossings confirmed by layer parity (false: the classifier alone, the original definition)
+    // And by the frock covering the particle. Winding (default): generalized winding number > 0.5; OutwardRay: the
+    // 2026-11-09 definition (outward ray parity, fooled by the open hem); None: the 2026-11-08 definition.
+    enum class Cover { None = 0, OutwardRay = 1, Winding = 2 };
+    Cover cover = Cover::Winding;
+    float knotLength = 0.045f;    // SchoolUniformConfig::tieKnotLength; set before init()
+    static constexpr float kTieLayerThickness = 0.004f;   // tie/frock layer contact distance (SchoolUniformGarments layerPairs)
     bool pseudoNormals = false;   // classifier side at edges/vertices (LayerPenetrationClassifier::pseudoNormals); set before init()
     size_t tieBegin() const { return tie0_; }
     const std::vector<size_t>& blade() const { return blade_; }
@@ -293,10 +327,10 @@ private:
 
 inline void printTie(const char* tag, const std::string& clip, const TieResult& t, bool within) {
     std::printf("METRIC tie tag=%s clip=\"%s\" knot=%zu blade=%zu finite=%d knot_drift_mm=%.2f@%.2fs crossing=%zu(%.1f%%)@%.2fs crossing_frames=%zu/%zu final_crossing=%zu depth_mm=%.1f "
-                "bodice=%zu sleeve=%zu skirt=%zu collar=%zu opening=%zu open_at=%.2f open_bodice=%zu open_sleeve=%zu open_skirt=%zu open_collar=%zu open_dist_mm=%.1f ambiguous=%zu inside_body=%zu max_speed=%.2f swing_deg=%.1f within_tie_limits=%d crossing_unconfirmed=%zu\n",
+                "bodice=%zu sleeve=%zu skirt=%zu collar=%zu opening=%zu open_at=%.2f open_bodice=%zu open_sleeve=%zu open_skirt=%zu open_collar=%zu open_dist_mm=%.1f ambiguous=%zu inside_body=%zu max_speed=%.2f swing_deg=%.1f within_tie_limits=%d crossing_unconfirmed=%zu crossing_uncovered=%zu\n",
                 tag, clip.c_str(), t.knot, t.blade, t.finite, t.maxKnotDrift * 1000.0f, t.maxDriftTime, t.maxCrossing, 100.0f * t.maxCrossingFraction,
                 t.maxCrossingTime, t.crossingFrames, t.frames, t.finalCrossing, t.maxCrossingDepth * 1000.0f, t.crossingBodice, t.crossingSleeve, t.crossingSkirt, t.crossingCollar, t.maxOpening, t.maxOpeningTime, t.openingBodice, t.openingSleeve, t.openingSkirt, t.openingCollar, t.maxOpeningDistance * 1000.0f,
-                t.maxAmbiguous, t.maxInsideBody, t.maxSpeed, t.maxSwingDeg, within, t.maxCrossingUnconfirmed);
+                t.maxAmbiguous, t.maxInsideBody, t.maxSpeed, t.maxSwingDeg, within, t.maxCrossingUnconfirmed, t.maxCrossingUncovered);
     if (t.headMeasured)
         std::printf("METRIC tie_head tag=%s clip=\"%s\" head_pairs=%zu@%.2fs inside_head=%zu head_depth_mm=%.1f frames_above_neck=%zu/%zu min_head_clearance_mm=%.1f blade_face=%zu blade_neck=%zu knot_face=%zu knot_neck=%zu\n", tag, clip.c_str(),
                     t.maxHeadPairs, t.maxHeadPairsTime, t.maxInsideHead, t.maxHeadDepth * 1000.0f, t.framesAboveNeck, t.frames, t.minHeadClearance * 1000.0f,

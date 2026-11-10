@@ -65,6 +65,20 @@ struct BodyLandmarks {
     float crotchY = 0.0f;
     GirthProfile trunk, leftLeg;
     float naturalWaistY = 0.0f, naturalWaistGirth = 0.0f;   // minimum trunk girth between waistband and chest
+    // Sagittal midline (2026-11-10, briefs; BRIEFS_IMPLEMENTATION_AND_VALIDATION.md): the exact section of the trunk
+    // surface (pelvis, spine, hip segments) by the plane x = 0, sampled every midStep metres downward from midTopY to the
+    // crotch. midFrontZ / midBackZ: largest / smallest z of the section at that height (the front and back midline). Added
+    // fields only; nothing else reads them.
+    float midTopY = 0.0f, midStep = 0.005f;
+    std::vector<float> midFrontZ, midBackZ;
+    float midlineFrontZ(float y) const { return sampleMid(midFrontZ, y); }
+    float midlineBackZ(float y) const { return sampleMid(midBackZ, y); }
+    float sampleMid(const std::vector<float>& v, float y) const {
+        if (v.empty()) return 0.0f;
+        const float f = std::clamp((midTopY - y) / midStep, 0.0f, static_cast<float>(v.size() - 1));
+        const size_t i = std::min(static_cast<size_t>(f), v.size() - 1), j = std::min(i + 1, v.size() - 1);
+        return v[i] + (v[j] - v[i]) * (f - static_cast<float>(i));
+    }
 
     static BodyLandmarks measure(const GarmentMesh& bind, const CharacterRig& rig) {
         BodyLandmarks L;
@@ -165,6 +179,41 @@ struct BodyLandmarks {
         L.leftLeg = profile(L.crotchY - 0.01f, 0.03f, [](int s, const Vec3& p) {
             return p.x > -0.005f && (s == kLeftHip || s == kLeftKnee || s == kLeftAnkle || s == kLeftFoot || s == kPelvis);
         });
+        {
+            // Sagittal midline: segments where trunk triangles cross x = 0, then front / back z at each height.
+            std::vector<std::pair<Vec2, Vec2>> segs;   // (y, z) end points
+            for (size_t t = 0; t + 2 < bind.indices.size(); t += 3) {
+                const uint32_t id[3] = {bind.indices[t], bind.indices[t + 1], bind.indices[t + 2]};
+                bool ok = true;
+                for (uint32_t v : id) {
+                    const int s = rig.vertexSegment[v];
+                    ok = ok && (s == kPelvis || s == kSpine1 || s == kSpine2 || s == kLeftHip || s == kRightHip);
+                }
+                if (!ok) continue;
+                std::vector<Vec2> q;
+                for (int k = 0; k < 3; ++k) {
+                    const Vec3& a = bind.vertices[id[k]];
+                    const Vec3& b = bind.vertices[id[(k + 1) % 3]];
+                    if ((a.x > 0.0f) == (b.x > 0.0f)) continue;
+                    const Vec3 p = a + (b - a) * (a.x / (a.x - b.x));
+                    q.push_back(Vec2(p.y, p.z));
+                }
+                if (q.size() == 2) segs.push_back({q[0], q[1]});
+            }
+            L.midTopY = L.waistBandY + 0.10f;
+            for (float y = L.midTopY; y >= L.crotchY - 1e-6f; y -= L.midStep) {
+                float front = -1e9f, back = 1e9f;
+                for (const auto& [a, b] : segs) {
+                    if ((a.x - y) * (b.x - y) > 0.0f || a.x == b.x) continue;
+                    const float z = a.y + (b.y - a.y) * ((y - a.x) / (b.x - a.x));
+                    front = std::max(front, z);
+                    back = std::min(back, z);
+                }
+                if (front < -1e8f) { front = L.midFrontZ.empty() ? 0.0f : L.midFrontZ.back(); back = L.midBackZ.empty() ? 0.0f : L.midBackZ.back(); }
+                L.midFrontZ.push_back(front);
+                L.midBackZ.push_back(back);
+            }
+        }
         L.naturalWaistGirth = 1e9f;
         for (float y = L.waistBandY; y <= L.waistBandY + 0.25f; y += 0.01f) {
             const float g = L.trunk.girthAt(y);

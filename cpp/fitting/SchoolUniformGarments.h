@@ -46,6 +46,11 @@ struct SchoolUniformConfig {
     bool tie = true;
     float tieLength = 0.32f, tieWidth = 0.075f, tieKnotWidth = 0.038f, tieKnotLength = 0.045f;
     float tieAngleDeg = 0.0f;          // blade placed at this angle from vertical, about the knot base (+: wearer's left); gravity and the fit then act on it
+    // Optional tie clip (a design element, off in the standard uniform; SCHOOL_UNIFORM_RELIABILITY_FINAL.md): one row of
+    // blade particles, tieClipDepth below the top of the tie, follows the bodice front with its fitted offset, as a clip
+    // or tie bar holding the tie to the frock. The blade above and below it stays free cloth.
+    bool tieClip = false;
+    float tieClipDepth = 0.15f;
     FabricPresetId frockFabric = FabricPresetId::SchoolCotton, tieFabric = FabricPresetId::TieWoven;
 };
 
@@ -252,6 +257,16 @@ public:
                 SewnGarment::ClothPointAttachment a;
                 if (SareeOutfit::attachToCloth(g.sewn, 0, tie0, static_cast<uint32_t>(i), 0.0f, a, 0.06f)) g.sewn.clothAttachments.push_back(a);
             }
+            if (c.tieClip) {
+                // The row of tie vertices nearest to tieClipDepth below the top (flat y = -depth): the clip's grip line.
+                float bestRow = 1e9f;
+                for (size_t i = tie0; i < nv; ++i) bestRow = std::min(bestRow, std::abs(g.sewn.flatMesh.vertices[i].y + c.tieClipDepth));
+                for (size_t i = tie0; i < nv; ++i) {
+                    if (std::abs(std::abs(g.sewn.flatMesh.vertices[i].y + c.tieClipDepth) - bestRow) > 1e-4f) continue;
+                    SewnGarment::ClothPointAttachment a;
+                    if (SareeOutfit::attachToCloth(g.sewn, 0, tie0, static_cast<uint32_t>(i), 0.0f, a, 0.06f)) g.sewn.clothAttachments.push_back(a);
+                }
+            }
             g.sim.collision.layerPairs = {{0, 1, 0.004f}};
             g.sim.collision.queryRadius = 0.012f;
         }
@@ -279,6 +294,10 @@ public:
                 // option of ClothTriangleCollision; measured: Spin's real tie crossings 5 -> 3 with the knot contacts).
                 g.sim.kinematicFollowersInContacts = true;
                 if (p.tie && tie0 < nv) g.sim.collision.layerInIterations = true;
+                // Tie/frock contacts recorded up to 2x the layer thickness (default 1.5x): the blade approaches the frock at
+                // up to 0.3 m/s at Jump's take-off and slipped 1.3 mm through it in one frame with the default. Measured on all
+                // 11 Accurate clips: confirmed crossings 0, general limits unchanged (SCHOOL_UNIFORM_RELIABILITY_FINAL.md).
+                if (p.tie && tie0 < nv) g.sim.collision.detectMargin = 1.0f;
             }
             g.sim.armSideTrunk.assign(nv, 0);
             for (size_t i = 0; i < tie0; ++i) {
@@ -303,6 +322,7 @@ public:
                 head.cloth.assign(nv, 0);
                 for (size_t i = tie0; i < nv; ++i) head.cloth[i] = 1;
                 head.maxStep = kHandContactMaxStep;
+                head.followerMaxStep = 0.0f;   // the kinematic knot: uncapped, it is re-placed from the frock every substep
                 g.sim.bodyTriangleGroups = {hands, head};
             }
         }

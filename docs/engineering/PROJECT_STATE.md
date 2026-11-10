@@ -1,4 +1,4 @@
-# Project State (2026-11-08)
+# Project State (2026-11-09)
 
 The central technical state of CLO3D Atelier. Engineering rules are in [`AGENTS.md`](../../AGENTS.md); the documentation map is in [`docs/README.md`](../README.md).
 
@@ -11,6 +11,10 @@ The central technical state of CLO3D Atelier. Engineering rules are in [`AGENTS.
 | School uniform phase (2026-11-07) | 5 new tests. **`test_school_uniform_motion_cloth` fails** on Accurate Jump, Spin, Dance mandiya (tie crossing over its 10% ceiling) and Moonwalk (waist gap 17.76 mm against 15 mm); the other 4 uniform tests pass. The bodice also rolls up to the neck in Dance mandiya, which no gated metric detects (`SCHOOL_UNIFORM_IMPLEMENTATION_REPORT.md`). No full suite run on the final source; the last build relinked only the uniform tests and the desktop. |
 | School uniform motion reliability (2026-11-08) | 56 tests registered (3 new: `test_arm_cloth_intersection`, `test_arm_side_rule`, `test_school_uniform_rollup`). **Full run on the final source, `-E test_backend_client_live_server -j 3`: CTest rc = 8, 54/56 passed, 5,793 s.** Failed: `test_school_uniform_motion_cloth` (9 Accurate clips over the 15 mm depth limit, and Spin's tie crossing over its 10% ceiling) and `test_school_uniform_rollup` (Spin waist rise 131.6 mm over its 100 mm guard). All other tests passed | `SCHOOL_UNIFORM_IMPLEMENTATION_REPORT.md` |
 | School uniform collision architecture (2026-11-08, second phase) | 57 tests registered (1 new: `test_body_collision_contacts`). **Full run on the final source, same flags: CTest rc = 8, 56/57 passed, 5,620 s.** Failed: `test_school_uniform_motion_cloth`, only Accurate Toe stand (1 tie particle of 42 crossing, 2.4%, not waived). `test_school_uniform_rollup` passes. All saree, blouse, tee, skirt, jeans, shorts, GPU and desktop tests pass | `SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md` |
+| Reliability follow-up (2026-11-10, latest) | 60 tests. **Same clean build, `-E test_backend_client_live_server -j 3`: 59/59 passed, 6,513 s.** Added the reported fitted-state stretch metric. Root causes recorded, no fix: the boxer Mandiya stretch is motion-induced and shared with the denim shorts' trouser block; the uniform's Interactive Pose point gap is a one-frame armpit pinch at the end of the crossfade. Briefs not started | `GARMENT_LIBRARY_UNDERWEAR.md`, `SCHOOL_UNIFORM_RELIABILITY_FINAL.md`, `GARMENT_LIBRARY_VALIDATION.md` |
+| Uniform reliability + garment library start (2026-11-10, later) | 60 tests (2 new: `test_boxer_shorts_motion_cloth`, `test_school_uniform_tie_clip_jump`). **Clean build `build-garment-expansion`, `-E test_backend_client_live_server -j 3`: 59/59 passed, 6,265 s.** School uniform Accurate: 11/11 strict, no tie waivers. Interactive Pose point: one-frame 18.4 mm sleeve seam gap (reported). Boxer shorts: 10/11 strict, Dance mandiya stretch waived | `SCHOOL_UNIFORM_RELIABILITY_FINAL.md`, `GARMENT_LIBRARY_VALIDATION.md` |
+| School uniform final reliability (2026-11-10) | 57 tests. **Clean build `build-school-uniform-final`, full run `-E test_backend_client_live_server`: 57/57 passed, 15,106 s.** `test_school_uniform_motion_cloth` (22 runs, 0 failures), `test_school_uniform_rollup` and `desktop_smoke` pass. Tie: 8 of 11 Accurate clips strict; Jump, Spin, Dance mandiya within only under the waiver | `SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md`, `SCHOOL_UNIFORM_FINAL_TIE_RELIABILITY.md` |
+| School uniform tie fixes + friction rollout (2026-11-09) | 57 tests. **Full run on the final source, same flags: CTest rc = 8, 56/57 passed, 5,996 s.** `test_school_uniform_motion_cloth` and `test_school_uniform_rollup` **pass**. The one failure, `test_school_uniform_rendering` (BAD_COMMAND), was a zero-filled executable left by an interrupted build; relinked from a fresh object and rerun alone, it passed. All other garments pass with the per-garment friction state | `SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md`, `GARMENT_BODY_FRICTION_ROLLOUT.md` |
 | Live-server test | `test_backend_client_live_server` is registered `DISABLED` (needs a running backend) | `cpp/network/CMakeLists.txt` |
 
 ## 2. Capabilities
@@ -93,8 +97,19 @@ Source: `GENERALIZED_DRAPING_VALIDATION.md`.
 - **Contact-aware XPBD options** (in-iteration layer contacts, unilateral multipliers, friction, ordering) and **tethers** are implemented but off: measured not to improve the saree (`CONTACT_SOLVER_CONVERGENCE.md`).
 - **One validated body:** synthetic proportions test pattern regeneration only.
 
-- **School uniform** (second phase, `SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md`): exterior-hull collision with side-keeping projection. Cloth inside the body is at most 8.8 mm; there is no roll-up (Mandiya 34.4 mm); Spin's winding (a friction-reference defect) is fixed (43.0 mm). Remaining: Toe stand fails the 2% tie crossing (1 of 42) and no clip meets that limit; hands pass into the skirt (triangle response built but off: slow, and it opens seams); the kinematic tie knot crosses the neck surface; the tie flies over the face in Jump (in front, not through); the Accurate step is about 1.4x slower.
-- **Body friction reference (all other garments):** on the first substep of every frame, friction measures the body's motion against the end-of-frame pose and drags contact cloth backwards (`SCHOOL_UNIFORM_SPIN_ROOT_CAUSE.md`). Fixed opt-in (`ClothSimSettings::bodyFrictionSubstepReference`) for the school uniform only.
+- **School uniform, current** (`SCHOOL_UNIFORM_RELIABILITY_FINAL.md`, 2026-11-10, later):
+  - Tie crossings are confirmed by the frock's winding number, and the tie/frock contact detect margin is 1.0. All 11 Accurate clips are strict, with no waivers.
+  - Remaining: the standard tie rises over the face in Jump (13/231 frames). An optional tie clip removes it but has 1/42 crossings in Squat.
+  - Hands still pass into the skirt; hand contacts are off.
+  - Interactive Pose point: a one-frame 18.4 mm sleeve seam gap. Interactive Jump: 1 tie crossing.
+- **Garment library** (`GARMENT_LIBRARY_IMPLEMENTATION_PLAN.md`): boxer shorts only. Other families are not started; single garments are not persisted.
+- **Briefs (2026-11-10)** (`BRIEFS_IMPLEMENTATION_AND_VALIDATION.md`): implemented on a dedicated six-panel block with a crotch gusset; desktop-selectable. Accurate 10/11 strict (Spin penetration fraction waived), Interactive 6/11; not strictly motion-validated, not calibrated, not persisted. A negative-ease knit cannot be represented with the current presets: the briefs carry small positive hip ease.
+- **School uniform, previous phase** (`SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md`, 2026-11-10): the motion test passes in a clean build.
+  - Hands pass into the skirt: 2-162 frames per Accurate clip. The triangle response is built but off, at 3x cost with seams over 15 mm in 3 clips. The 76 frames with the hand sunk in the thigh are infeasible (`SCHOOL_UNIFORM_HAND_SKIRT_FINAL_ANALYSIS.md`).
+  - The 2% tie limit is met on 8 of 11 Accurate clips. Jump (1 of 42) and Dance mandiya (2) are genuine one-frame crossings; Spin (1) is a parity artifact at the open hem. All three are within only under their waivers.
+  - Interactive: no tie crossing and no knot x neck.
+  - The tie flies up in front of the collar in Jump, without passing through the face.
+- **Body friction reference:** the legacy reference drags contact cloth backwards on the first substep of each frame (`SCHOOL_UNIFORM_SPIN_ROOT_CAUSE.md`). The fix is enabled per garment only where its motion tests showed no regression: the school uniform and the grown-on tee. Set-in tee, both skirts, jeans, shorts, blouse and the saree outfit regressed and stay off (`GARMENT_BODY_FRICTION_ROLLOUT.md`).
 - **SMPL self-intersection:** the arm sinks 18-52 mm into the torso in every clip; Dance mandiya's hand sinks 80 mm into the thigh (`SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md`). The legacy overlap hull under-reports penetration there.
 - **Clip discontinuities:** single-frame pose jumps of up to 108 mm (Dance step) and 64 mm (Pose point).
 
@@ -112,10 +127,11 @@ Source: `GENERALIZED_DRAPING_VALIDATION.md`.
 4. Isolate the single-particle speed spikes (tuck boundary vs body projection).
 5. Validate knife and box pleats under motion; pin the shawl more robustly.
 6. Move the settle off the main thread.
-7. School uniform: the cause of the tie crossings under the exterior collision (Toe stand); hand contacts that survive the hand-in-thigh pinch at an acceptable cost; a knot that does not cross the neck.
-8. Enable the substep friction reference for the other garments, one by one, with their regression runs; evaluate the exterior hull for the blouse and saree.
+7. School uniform: hand contacts at an acceptable cost and without seam gaps (hash reuse, contact caching); the remaining tie crossings in Jump and Dance mandiya, and a crossing test robust to the open hem (Spin).
+8. Re-validate each garment on the corrected friction reference (review its waivers and settings), then enable it; evaluate the exterior hull for the blouse and saree.
 
 ## 6. Verification state
+- **Full CTest run (2026-11-09, final source `b71701f`):** rc = 8, 56/57 passed, 5,996 s; the one failure (corrupt executable) passed when rebuilt and rerun alone.
 - **Full CTest run (2026-11-08, second phase, final source):** rc = 8, 56/57 passed, 5,620 s. The one failure is listed in §1.
 - **Full CTest run (2026-11-08, same flags, first-phase source):** rc = 8, 54/56 passed, 5,793 s. The two school uniform failures are listed in §1.
 - **Full CTest run (2026-11-06, `-E test_backend_client_live_server --timeout 6000 -j 3`):** rc = 8, 45/46 passed, 3,579 s. Only `test_layered_outfit` failed (§4). Both saree motion tests passed with the 2026-11-06 waivers.

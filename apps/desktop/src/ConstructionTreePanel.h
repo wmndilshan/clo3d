@@ -10,10 +10,12 @@ class ConstructionTreePanel {
 public:
     ConstructionTreePanel() = default;
 
-    void render(GarmentType currentType, const ConstructionGraph& graph) {
+    void render(GarmentType currentType, const ConstructionGraph& graph) { render(getGarmentTypeName(currentType), graph); }
+    // typeLabel: the garment actually loaded (the simulation session's garment), not a fixed ontology type.
+    void render(const std::string& typeLabel, const ConstructionGraph& graph) {
         ImGui::Begin("Garment Construction Tree");
 
-        ImGui::Text("Garment Type: %s", getGarmentTypeName(currentType).c_str());
+        ImGui::Text("Garment Type: %s", typeLabel.c_str());
         ImGui::Separator();
 
         if (ImGui::TreeNode("Panels")) {

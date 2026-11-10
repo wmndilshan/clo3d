@@ -58,6 +58,7 @@ public:
     // seam vertices as non-boundary and the seam edges via seamEdges).
     void setup(const std::vector<Tri>& triangles, std::vector<std::pair<uint32_t, uint32_t>> seamEdges = {}) {
         tris_ = triangles;
+        sign_.clear();
         edgeUse_.clear();
         edgeTris_.clear();
         vertexTris_.clear();
@@ -81,6 +82,79 @@ public:
         for (const Tri& t : tris_) if (clothcollision::segmentTriangle(a, b, P[t[0]], P[t[1]], P[t[2]]) >= 0.0f) ++n;
         return n;
     }
+    // Number of layer triangles crossed by the ray from a along dir, up to maxDistance. With dir pointing away from the
+    // body: a particle covered by the layer (the layer is outside it) crosses an odd number; a particle beside or beyond
+    // the layer, e.g. resting on skin the layer does not cover, crosses none.
+    int layersAlongRay(const Vec3& a, const Vec3& dir, float maxDistance, const std::vector<Vec3>& P) const {
+        const float l = glm::length(dir);
+        if (l < 1e-12f) return 0;
+        return layersBetween(a, a + dir * (maxDistance / l), P);
+    }
+    // Generalized winding number of the layer at p (Jacobson, Kavan & Sorkine-Hornung 2013): the signed solid angle the
+    // oriented layer subtends at p, over 4 pi. For a closed outward-oriented surface it is 1 inside and 0 outside; for an
+    // open one (a frock: open at the hem, neckline, armholes) it varies smoothly, about 1 well inside the shell, about 0.5
+    // across an opening and about 0 beside or in front of the garment. Unlike ray parity it does not depend on a ray
+    // direction, so a ray entering a flared skirt and leaving through the open hem cannot flip it, and with a topological
+    // orientation (orientComponents) a fold's reversed middle layer counts with its true sign. Requires orientComponents.
+    double windingNumber(const Vec3& p, const std::vector<Vec3>& P) const {
+        double sum = 0.0;
+        for (size_t t = 0; t < tris_.size(); ++t) {
+            const Tri& tr = tris_[t];
+            const glm::dvec3 a = glm::dvec3(P[tr[0]]) - glm::dvec3(p), b = glm::dvec3(P[tr[1]]) - glm::dvec3(p), c = glm::dvec3(P[tr[2]]) - glm::dvec3(p);
+            const double la = glm::length(a), lb = glm::length(b), lc = glm::length(c);
+            // Van Oosterom & Strackee: tan(omega / 2) = det[a b c] / (|a||b||c| + (a.b)|c| + (a.c)|b| + (b.c)|a|).
+            const double num = glm::dot(a, glm::cross(b, c));
+            const double den = la * lb * lc + glm::dot(a, b) * lc + glm::dot(a, c) * lb + glm::dot(b, c) * la;
+            const double omega = 2.0 * std::atan2(num, den);
+            sum += (t < sign_.size() ? sign_[t] : 1) * omega;
+        }
+        return sum / (4.0 * 3.14159265358979323846);
+    }
+    // Consistent orientation for windingNumber: within each edge-connected component, every triangle is made to agree with
+    // its neighbours across shared edges (a shared edge traversed in opposite directions); then each component is flipped
+    // as a whole so that its area-weighted normal agrees with outward(centroid) (the body normal, at a rest state). The
+    // orientation is topological: through a fold the reversed layer keeps its true (inward-facing) sign.
+    void orientComponents(const std::vector<Vec3>& P, const std::function<Vec3(const Vec3&)>& outward) {
+        const size_t n = tris_.size();
+        sign_.assign(n, 0);
+        std::vector<uint32_t> queue, comp;
+        const auto dirOf = [&](uint32_t t, uint32_t a, uint32_t b) {   // +1: t traverses a -> b, -1: b -> a
+            const Tri& q = tris_[t];
+            for (int k = 0; k < 3; ++k) { if (q[k] == a && q[(k + 1) % 3] == b) return 1; if (q[k] == b && q[(k + 1) % 3] == a) return -1; }
+            return 0;
+        };
+        for (uint32_t seed = 0; seed < n; ++seed) {
+            if (sign_[seed] != 0) continue;
+            sign_[seed] = 1;
+            queue.assign(1, seed);
+            comp.clear();
+            while (!queue.empty()) {
+                const uint32_t t = queue.back(); queue.pop_back();
+                comp.push_back(t);
+                const Tri& q = tris_[t];
+                for (int k = 0; k < 3; ++k) {
+                    const uint32_t a = q[k], b = q[(k + 1) % 3];
+                    const auto it = edgeTris_.find(key(a, b));
+                    if (it == edgeTris_.end()) continue;
+                    for (uint32_t u : it->second) {
+                        if (u == t || sign_[u] != 0) continue;
+                        // Consistent: u traverses the edge opposite to t (after both signs are applied).
+                        sign_[u] = static_cast<int8_t>(-dirOf(u, a, b) * dirOf(t, a, b) * sign_[t]);
+                        if (sign_[u] == 0) sign_[u] = 1;
+                        queue.push_back(u);
+                    }
+                }
+            }
+            double vote = 0.0;
+            for (uint32_t t : comp) {
+                const Tri& q = tris_[t];
+                const Vec3 nrm = glm::cross(P[q[1]] - P[q[0]], P[q[2]] - P[q[0]]) * static_cast<float>(sign_[t]);   // area-weighted
+                vote += glm::dot(nrm, outward((P[q[0]] + P[q[1]] + P[q[2]]) / 3.0f));
+            }
+            if (vote < 0.0) for (uint32_t t : comp) sign_[t] = static_cast<int8_t>(-sign_[t]);
+        }
+    }
+    bool oriented() const { return sign_.size() == tris_.size() && !tris_.empty(); }
     // Vertices merged by sewing are interior even if each panel's edge is open on its own.
     void markInterior(const std::vector<uint32_t>& verts) { for (uint32_t v : verts) boundaryVertex_.erase(v); }
 
@@ -156,7 +230,8 @@ public:
 private:
     static uint64_t key(uint32_t a, uint32_t b) { if (a > b) std::swap(a, b); return (static_cast<uint64_t>(a) << 32) | b; }
     std::vector<Tri> tris_;
-    std::unordered_map<uint64_t, std::vector<uint32_t>> edgeTris_;    // pseudo-normals: triangles of each edge
+    std::vector<int8_t> sign_;   // orientComponents: +1 / -1 per triangle (windingNumber)
+    std::unordered_map<uint64_t, std::vector<uint32_t>> edgeTris_;   // pseudo-normals: triangles of each edge
     std::unordered_map<uint32_t, std::vector<uint32_t>> vertexTris_;  // and of each vertex
     std::unordered_map<uint64_t, int> edgeUse_;
     std::unordered_map<uint32_t, uint8_t> boundaryVertex_;

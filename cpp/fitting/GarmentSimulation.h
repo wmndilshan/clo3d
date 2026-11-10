@@ -87,6 +87,10 @@ struct ClothSimSettings {
         float maxStep = 0.0f;       // > 0: largest displacement of one particle per application
         float minBodyClearance = 0.0f;   // > 0: only body vertices with this clearance to the rest of the body (BodyClothTriangleContact)
         int passes = 4;             // full-solve passes at the end of a substep
+        // maxStep in the kinematic-follower pass (kinematicFollowersInContacts); < 0: maxStep. Followers are re-placed from
+        // their cloth frame every substep, so a per-application cap there only limits how deep a follower may stay in the
+        // body (measured: the knot capped at 4 x 2 mm per substep left the neck 9.4 mm through it in Interactive Spin).
+        float followerMaxStep = -1.0f;
     };
     std::vector<BodyTriangleContactGroup> bodyTriangleGroups;
     // Kinematic cloth followers (SewnGarment::clothAttachments, e.g. a tie knot on a frock) take part in body contact:
@@ -492,6 +496,7 @@ private:
         if (collider_ && settings_.bodyExteriorHull) collider_->setBehindTarget(settings_.bodyExteriorBehindTarget);
         if (collider_ && settings_.bodyFrictionSubstepReference) collider_->setSubstepFrictionReference(true);
         triContacts_.clear();
+        triFollowerStep_.clear();
         for (const auto& grp : settings_.bodyTriangleGroups) {
             if (!collider_ || !grp.enabled) continue;
             const auto selected = [&](uint32_t v) { return std::find(grp.regions.begin(), grp.regions.end(), collider_->vertexRegion(v)) != grp.regions.end(); };
@@ -513,7 +518,10 @@ private:
             c.minBodyClearance = grp.minBodyClearance;
             c.passes = grp.passes;
             c.configure(bodyVerts, bodyTris, clothTris);
-            if (c.configured()) triContacts_.push_back(std::move(c));
+            if (c.configured()) {
+                triContacts_.push_back(std::move(c));
+                triFollowerStep_.push_back(grp.followerMaxStep < 0.0f ? grp.maxStep : grp.followerMaxStep);
+            }
         }
         if (armSide_.mode != 0 && collider_) collider_->enableArmSideQueries(armSide_.mode == 4 ? armSide_.minFacing : -0.6f);
         solver_.contactDetectHook = nullptr;
@@ -640,8 +648,12 @@ private:
                 const ProjectionStats fs = collider_->project(solver_.positions, followerW_, settings_.thickness, nullptr, 0.0f, &projectionCache_, nullptr);
                 projectionCache_.only = nullptr;
                 ps.corrected += fs.corrected;
-                for (auto& c : triContacts_) {
+                for (size_t ci = 0; ci < triContacts_.size(); ++ci) {
+                    BodyClothTriangleContact& c = triContacts_[ci];
+                    const float step = c.maxStep;
+                    c.maxStep = ci < triFollowerStep_.size() ? triFollowerStep_[ci] : step;
                     const BodyClothTriangleContactStats ts = c.solve(*collider_, solver_.positions, followerW_);
+                    c.maxStep = step;
                     triContactFrame_.vertexFace += ts.vertexFace;
                     triContactFrame_.edgeEdge += ts.edgeEdge;
                     triContactFrame_.maxCorrection = std::max(triContactFrame_.maxCorrection, ts.maxCorrection);
@@ -915,6 +927,7 @@ private:
     BodyClothTriangleContactStats triContactFrame_;
     std::vector<char> triReproject_;
     std::vector<char> followerMask_;   // kinematicFollowersInContacts: the follower particles
+    std::vector<float> triFollowerStep_;   // per triContacts_ entry: maxStep in the follower pass
     std::vector<float> followerW_;     // invMass with followers at 1 (contact weights)
     ClothSimSettings settings_;
     SewnGarment garment_;

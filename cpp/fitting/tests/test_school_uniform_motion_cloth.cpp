@@ -1,7 +1,9 @@
 // School uniform (frock + tie) under all 11 ZD_ECN motions in the production configuration (SMPL pose correctives,
 // overlap-aware collider, the garment's own settings as in the desktop app), every metric measured every frame.
 //
-// usage: test_school_uniform_motion_cloth [notie] [clip name] [accurate|interactive]   (no arguments: full matrix)
+// usage: test_school_uniform_motion_cloth [notie|tieclip] [clip name] [accurate|interactive]   (no arguments: full matrix)
+// tieclip: the optional tie clip (SchoolUniformConfig::tieClip, 0.20 m), registered as test_school_uniform_tie_clip_jump on
+// Accurate Jump; there the tie must also stay below the neck in every frame (frames_above_neck = 0, strict).
 //
 // Gated: Accurate (8 substeps), all 11 clips: the unchanged general limits (Limits{}) and the tie limits defined in
 // SchoolUniformHarness.h (knot drift <= 15 mm, blade crossing the frock <= 2% of its particles in any frame).
@@ -10,8 +12,8 @@
 // crossing limit and holds it at a regression ceiling (kCrossingCeiling, 10%); the limit itself is unchanged and is NOT
 // met on these clips. Everything else stays gated.
 // Current results and any failures: SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md. Tie crossings are confirmed by layer parity
-// (SchoolUniformHarness.h, SCHOOL_UNIFORM_TIE_REMAINING_FAILURES.md); the classifier's own count is printed as
-// crossing_unconfirmed. Knot x neck and blade x face intersections are gated strictly. The ceiling and limits
+// toward the body and by the frock covering the particle (SchoolUniformHarness.h, SCHOOL_UNIFORM_FINAL_TIE_RELIABILITY.md);
+// the classifier's own count is printed as crossing_unconfirmed, the uncovered ones as crossing_uncovered. Knot x neck and blade x face intersections are gated strictly. The ceiling and limits
 // are left as they are: these are open defects, not values to re-baseline.
 // Interactive (4 substeps) is reported, not gated (as the other motion tests).
 #include "SchoolUniformHarness.h"
@@ -28,11 +30,12 @@ static constexpr float kCrossingCeiling = 0.10f;
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    bool withTie = true;
+    bool withTie = true, tieClip = false;
     std::string onlyClip, onlyMode;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "notie") withTie = false;
+        else if (a == "tieclip") tieClip = true;
         else if (a == "accurate" || a == "interactive") onlyMode = a;
         else onlyClip = a;
     }
@@ -46,11 +49,17 @@ int main(int argc, char** argv) {
     aPose.holdClipPose(MotionController::kAPoseClip);
     SchoolUniformConfig config;
     config.tie = withTie;
+    config.tieClip = tieClip && withTie;
+    config.tieClipDepth = 0.20f;
     const AvatarGarment g = SchoolUniformGarments::build(body.landmarks, aPose.evaluation().jointPositions, config);
     CLO3D_CHECK(g.sewn.warnings.empty() && g.sewn.missingBoundarySegments == 0);
     // Worst-frame crossing particles of 42, Accurate, exterior collision (2026-11-08): Walk 3, Jump 2, Squat 4, Spin 4,
     // Dance step 3, Dance mandiya 4, Dance turn 1, Moonwalk 3, Pop hits 2, Pose point 1. Toe stand: 1 (not listed: fails).
-    const std::vector<std::string> known = {"Walk", "Jump", "Squat", "Spin", "Dance step", "Dance mandiya", "Dance turn", "Moonwalk", "Pop hits", "Pose point"};
+    // 2026-11-09, crossings confirmed as covered by the frock (SCHOOL_UNIFORM_FINAL_TIE_RELIABILITY.md): Jump 1, Spin 1,
+    // Dance mandiya 2, every other clip 0. The list is narrowed to those three; the ceiling is unchanged.
+    // 2026-11-10, crossings confirmed by the frock's winding number and tie/frock contacts recorded up to 2x the layer
+    // thickness (SCHOOL_UNIFORM_RELIABILITY_FINAL.md): 0 in all 11 clips. No clip is waived any more.
+    const std::vector<std::string> known = {};
 
     DeformableBodyCollider collider;
     CLO3D_CHECK(buildBodyCollider(collider, body, true));
@@ -98,10 +107,11 @@ int main(int argc, char** argv) {
     int failures = 0, runs = 0;
     for (int substeps : {8, 4}) {
         if (!onlyMode.empty() && (onlyMode == "accurate") != (substeps == 8)) continue;
-        const std::string tag = std::string(withTie ? "uniform" : "uniform_notie") + (substeps == 8 ? "_accurate" : "_interactive");
+        const std::string tag = std::string(withTie ? (config.tieClip ? "uniform_tieclip" : "uniform") : "uniform_notie") + (substeps == 8 ? "_accurate" : "_interactive");
         for (const NamedClip& clip : clips) {
             if (!onlyClip.empty() && clip.name != onlyClip) continue;
             TieMonitor tie;
+            tie.knotLength = config.tieKnotLength;
             tie.init(g.sewn, fitted);
             UniformFrame worst;
             float maxWaistRise = 0.0f, maxWaistRiseTime = 0.0f;
@@ -160,6 +170,10 @@ int main(int argc, char** argv) {
             if (withTie && tr.headMeasured && (tr.maxHeadPairsByKind[3] != 0 || tr.maxHeadPairsByKind[0] != 0)) {
                 ++failures;
                 std::printf("FAIL %s %s: tie/head intersection (knot x neck %zu, blade x face %zu pairs)\n", tag.c_str(), clip.name.c_str(), tr.maxHeadPairsByKind[3], tr.maxHeadPairsByKind[0]);
+            }
+            if (config.tieClip && tr.headMeasured && tr.framesAboveNeck != 0) {
+                ++failures;
+                std::printf("FAIL %s %s: tie clip, blade above the neck in %zu frames\n", tag.c_str(), clip.name.c_str(), tr.framesAboveNeck);
             }
             if (isKnown && tieOk) std::printf("NOTE %s %s is within the tie limit now: remove it from the known list\n", tag.c_str(), clip.name.c_str());
         }

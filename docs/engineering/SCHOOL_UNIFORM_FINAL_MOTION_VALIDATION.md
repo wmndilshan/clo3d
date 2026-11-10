@@ -1,12 +1,197 @@
 # School Uniform: Final Motion Validation
 
-Status on 2026-11-08, second phase. Configuration: **exterior collision** (`SchoolUniformConfig::Collision::Exterior`, the default) with tie/head triangle contacts on and hand contacts off. Everything else is unchanged: closed placket, 32 cm tie, 12 iterations, 8 (Accurate) and 4 (Interactive) substeps, every limit, the known list and the 10% crossing ceiling.
+Current results: the 2026-11-10 (fourth phase) section below; earlier sections are kept as recorded. Status of the original text: 2026-11-08, second phase. Configuration: **exterior collision** (`SchoolUniformConfig::Collision::Exterior`, the default) with tie/head triangle contacts on and hand contacts off. Everything else is unchanged: closed placket, 32 cm tie, 12 iterations, 8 (Accurate) and 4 (Interactive) substeps, every limit, the known list and the 10% crossing ceiling.
 
 Sources:
 
 - **Matrix**: `diagnostic_school_uniform_motion` on the final binary, Accurate, all 11 ZD_ECN clips, in each of the three collision modes (33 runs, `--collision legacy|arm-side|exterior`). Same fit, clip and initialisation.
 - **Test**: `test_school_uniform_motion_cloth` in the full CTest run on the final source (Accurate and Interactive, section 3).
 - **Captures**: `images/school_uniform_motion_review_v2/` (83, `manifest.csv`).
+
+## 2026-11-10 (fourth phase): final reliability pass, clean build
+
+Changes on top of the third phase (`SCHOOL_UNIFORM_FINAL_TIE_RELIABILITY.md`):
+
+- **Crossing confirmation.** A tie crossing must also be covered by the frock: an odd number of frock layers on the outward ray (`TieMonitor::confirmCovered`). Most of the earlier "real" crossings were a tie beside the garment or in front of the collar. The definition change is covered by a controlled test (`test_layer_penetration_classifier`, "covered vs beside").
+- **Knot follower contact.** The knot follower's head/neck contact is no longer capped at 2 mm per application (`followerMaxStep = 0`). Interactive Spin knot × neck went from 11 to 0.
+- **Waiver list narrowed** from 10 clips to 3 (Jump, Spin, Dance mandiya). Limits and the 10% ceiling are unchanged. Hand contacts stay off.
+
+**Clean verification build.** `build-school-uniform-final` inside the repository, a real directory (not a link).
+
+- Configure: `cmake -S . -B build-school-uniform-final -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=D:/mingw64/bin/c++.exe -DCMAKE_C_COMPILER=D:/mingw64/bin/gcc.exe -DCMAKE_MAKE_PROGRAM=D:/mingw64/bin/mingw32-make.exe`
+- Full build rc = 0. 250 binaries (`.exe`, `.dll`, `.a`, `.obj`) were scanned; none is zero-filled.
+
+**Full CTest** (`ctest -E test_backend_client_live_server`): **57 of 57 passed**, 15,106 s, sequential.
+
+- `test_school_uniform_motion_cloth`: 22 runs, 0 failures.
+- `test_school_uniform_rollup`: Mandiya 34.6 mm, Jump 46.1 mm, Spin 34.7 mm; yaw at most 9.8°; legacy control 224.2 mm.
+- `desktop_smoke` passed.
+- The desktop smoke test was also run alone, rc = 0 for the default garment and for `--garment school_uniform` (seam gap 0.002 mm, 0/3796 inside the body).
+
+**Strict passes against waivers (Accurate):**
+
+- Every general limit holds on all 11 clips: depth at most 7.52 mm, seam gap at most 2.76 mm, stretch p95 at most 14.7%, knot drift at most 8.66 mm.
+- The 2% tie crossing limit is met strictly on 8 clips: Walk, Squat, Dance step, Dance turn, Moonwalk, Pop hits, Pose point and Toe stand.
+- **Jump (1 of 42), Spin (1 of 42) and Dance mandiya (2 of 42) exceed it.** They are within only under their waiver, up to the 10% ceiling, and are not strict passes. Jump and Mandiya are genuine one-frame crossings, 1.3 and 3.6 mm deep. Spin's is a parity artifact at the open hem, still counted.
+- Knot × neck and blade × face: 0 in all 11 clips, gated.
+
+**Interactive** (reported): within every general and tie limit on all 11 clips. Crossings 0, knot × neck 0, blade × face 0.
+
+In the tables, "All limits" is the test's combined verdict, general and tie. Where it says "exceeds", only the tie crossing limit fails.
+
+#### Test, Accurate
+
+| Clip | Penetrating | Depth mm | Worst gap mm | Stretch p95 | Arm-skirt frames | Crossing (confirmed / classifier / uncovered) | Knot x neck | Blade x face | Knot drift mm | Swing deg | Step ms | All limits | Tie limits |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Walk | 4/3796 | 2.78 | 1.70 | 11.7% | 74/292 | 0(0.0%) / 4 / 0 | 0 | 0 | 8.37 | 40.2 | 463.0 | within | within |
+| Jump | 0/3796 | 0.00 | 1.44 | 12.8% | 2/231 | 1(2.4%) / 4 / 0 | 0 | 0 | 8.64 | 164.6 | 446.7 | **exceeds** | **exceeds** |
+| Squat | 5/3796 | 4.69 | 1.72 | 12.6% | 52/255 | 0(0.0%) / 4 / 0 | 0 | 0 | 8.25 | 72.8 | 465.6 | within | within |
+| Spin | 13/3796 | 3.67 | 1.79 | 12.9% | 84/231 | 1(2.4%) / 8 / 8 | 0 | 0 | 7.60 | 75.4 | 443.4 | **exceeds** | **exceeds** |
+| Dance step | 0/3796 | 0.00 | 2.20 | 11.7% | 38/292 | 0(0.0%) / 1 / 0 | 0 | 0 | 7.80 | 46.7 | 410.4 | within | within |
+| Dance mandiya | 2/3796 | 3.21 | 1.87 | 14.7% | 82/292 | 2(4.8%) / 7 / 0 | 0 | 0 | 8.54 | 61.0 | 429.5 | **exceeds** | **exceeds** |
+| Dance turn | 0/3796 | 0.00 | 1.75 | 11.9% | 7/262 | 0(0.0%) / 1 / 0 | 0 | 0 | 7.94 | 44.6 | 415.2 | within | within |
+| Moonwalk | 3/3796 | 7.52 | 2.76 | 11.9% | 162/292 | 0(0.0%) / 1 / 0 | 0 | 0 | 8.66 | 27.7 | 465.4 | within | within |
+| Pop hits | 0/3796 | 0.00 | 1.47 | 11.9% | 6/292 | 0(0.0%) / 3 / 0 | 0 | 0 | 7.47 | 40.6 | 426.2 | within | within |
+| Pose point | 0/3796 | 0.00 | 1.36 | 10.4% | 10/231 | 0(0.0%) / 2 / 0 | 0 | 0 | 7.80 | 26.7 | 419.8 | within | within |
+| Toe stand | 0/3796 | 0.00 | 1.86 | 10.7% | 28/231 | 0(0.0%) / 1 / 0 | 0 | 0 | 7.37 | 26.9 | 444.1 | within | within |
+
+#### Test, Interactive
+
+| Clip | Penetrating | Depth mm | Worst gap mm | Stretch p95 | Arm-skirt frames | Crossing (confirmed / classifier / uncovered) | Knot x neck | Blade x face | Knot drift mm | Swing deg | Step ms | All limits | Tie limits |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Walk | 2/3796 | 1.43 | 1.57 | 14.5% | 77/292 | 0(0.0%) / 1 / 0 | 0 | 0 | 9.02 | 39.2 | 223.0 | within | within |
+| Jump | 0/3796 | 0.00 | 1.87 | 18.9% | 1/231 | 0(0.0%) / 2 / 0 | 0 | 0 | 7.48 | 157.2 | 216.0 | within | within |
+| Squat | 3/3796 | 3.65 | 3.05 | 14.2% | 55/255 | 0(0.0%) / 1 / 0 | 0 | 0 | 7.80 | 26.7 | 224.4 | within | within |
+| Spin | 18/3796 | 5.02 | 1.80 | 18.7% | 105/231 | 0(0.0%) / 4 / 4 | 0 | 0 | 8.62 | 69.3 | 216.6 | within | within |
+| Dance step | 0/3796 | 0.00 | 2.21 | 18.5% | 43/292 | 0(0.0%) / 3 / 0 | 0 | 0 | 8.39 | 53.3 | 200.3 | within | within |
+| Dance mandiya | 2/3796 | 2.42 | 1.71 | 17.7% | 122/292 | 0(0.0%) / 9 / 0 | 0 | 0 | 8.06 | 46.1 | 207.9 | within | within |
+| Dance turn | 0/3796 | 0.00 | 1.59 | 15.8% | 9/262 | 0(0.0%) / 9 / 0 | 0 | 0 | 8.18 | 44.9 | 200.0 | within | within |
+| Moonwalk | 4/3796 | 6.28 | 1.88 | 14.6% | 155/292 | 0(0.0%) / 1 / 0 | 0 | 0 | 6.91 | 25.5 | 222.6 | within | within |
+| Pop hits | 0/3796 | 0.00 | 1.86 | 15.5% | 1/292 | 0(0.0%) / 5 / 0 | 0 | 0 | 6.02 | 24.8 | 209.7 | within | within |
+| Pose point | 0/3796 | 0.00 | 1.07 | 12.8% | 1/231 | 0(0.0%) / 0 / 0 | 0 | 0 | 3.45 | 21.5 | 209.7 | within | within |
+| Toe stand | 0/3796 | 0.00 | 1.56 | 13.3% | 11/231 | 0(0.0%) / 0 / 0 | 0 | 0 | 3.39 | 22.9 | 213.5 | within | within |
+
+Hand–skirt intersections remain with hand contacts off (Accurate 2–162 frames per clip): `SCHOOL_UNIFORM_HAND_SKIRT_FINAL_ANALYSIS.md`. The Jump blade swings up to 164.6° in front of the collar with no head or neck intersection. It is reported as a visual limitation.
+
+#### Captures
+
+`images/school_uniform_motion_review_v4/`: all 11 clips, from the `build-school-uniform-final` desktop binary, front camera, Accurate, with `manifest.csv`.
+
+- Frame choice as in v3, plus the tie events of the final matrix: Jump simulated frames 59–61, 66 and 72 (crossing and swing), Spin 116–118, Dance mandiya 244–246.
+- v2 and v3 are kept unchanged.
+- **Event frames do not line up with the measured events.** The app's clip clock is offset from the diagnostic's, and in Jump and Spin it loops. The added frames (e.g. `jump_a322-324`, `spin_a379-381`, `dance_mandiya_a507-509`) show the tie hanging normally, so the measured one-frame crossings are not confirmed visually.
+- **The Jump swing is visible:** `jump_a275_t1.20` and `jump_a467_t1.03`. The blade flies up and covers the face from the front camera. It is measured in front of the face, with head clearance at least 7.7 mm and 0 blade × face pairs. **It is a prominent visual defect**, not an intersection.
+
+## 2026-11-09 (third phase): tie fixes, historical
+
+Configuration: as below, plus three changes.
+
+- The tie knot takes part in body contact (`kinematicFollowersInContacts`).
+- Tie/frock layer contacts are solved in the iterations (`collision.layerInIterations`).
+- Tie crossings are confirmed by layer parity (`SCHOOL_UNIFORM_TIE_REMAINING_FAILURES.md`).
+
+Hand contacts are off. Limits, ceiling and known list are unchanged.
+
+**Full CTest on the final source** (`b71701f`; the documents of this phase are uncommitted), `-E test_backend_client_live_server -j 3`: exit code 8, 56 of 57 passed, 5,996 s.
+
+- **`test_school_uniform_motion_cloth` passes:** 22 runs, 0 failures. This is the first time it passes.
+- **`test_school_uniform_rollup` passes:** Mandiya 34.6 mm, Jump 46.5 mm, Spin 34.7 mm; yaw at most 10.2°. The legacy control is 224.2 mm, and the repeat is bitwise identical.
+- **The one failure was `test_school_uniform_rendering`, `BAD_COMMAND`.** Its executable was zero-filled by an interrupted build. Rebuilt from its object and rerun alone (`ctest -R ^test_school_uniform_rendering$`), it passed in 4.4 s. No other artifact in the build tree was corrupt (scanned).
+
+**Strict passes against waivers (Accurate):** every general limit holds on all 11 clips. The tie crossing limit (2%) is met on 9 of 11 clips. Jump (1 of 42, 2.4%) and Spin (3 of 42, 7.1%) are within only under their unchanged waivers, up to the 10% ceiling, and both are real crossings. Knot × neck and blade × face: 0 in all 11 clips, gated.
+
+**Interactive** (reported, not gated): within every general limit on all 11 clips. Spin's crossing is 5 of 42 (11.9%) and its knot × neck is 11 pairs. These are not met in Interactive.
+
+#### Diagnostic matrix, Accurate (the same configuration; reference depth by winding number)
+
+| Clip | Waist rise mm | Bodice yaw deg | Penetrating (metric) | Depth mm (metric) | Inside (reference) | Depth mm (reference) | Worst gap mm | Stretch p95 | Arm-skirt frames | Tie crossing (confirmed / classifier) | Knot x neck | Blade x face | Knot drift mm | Step ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Walk | 34.6 | 17 | 4/3796 | 2.78 | 4 | 2.78 | 1.70 | 11.5% | 69/292 | 0(0.0%) / 4 | 0 | 0 | 8.38 | 587.2 |
+| Jump | 46.5 | 4 | 0/3796 | 0.00 | 0 | 0.00 | 1.88 | 13.5% | 1/231 | 1(2.4%) / 2 | 0 | 0 | 9.03 | 572.7 |
+| Squat | 34.7 | 4 | 4/3796 | 4.69 | 4 | 4.69 | 1.72 | 12.0% | 55/255 | 0(0.0%) / 5 | 0 | 0 | 8.19 | 597.9 |
+| Spin | 34.7 | 12 | 13/3796 | 4.56 | 13 | 4.56 | 1.93 | 13.5% | 75/231 | 3(7.1%) / 3 | 0 | 0 | 7.72 | 570.8 |
+| Dance step | 38.1 | 8 | 0/3796 | 0.00 | 0 | 0.00 | 2.27 | 12.0% | 51/292 | 0(0.0%) / 2 | 0 | 0 | 7.63 | 479.0 |
+| Dance mandiya | 34.6 | 4 | 1/3796 | 3.21 | 1 | 3.21 | 1.87 | 14.7% | 134/292 | 0(0.0%) / 7 | 0 | 0 | 8.57 | 503.4 |
+| Dance turn | 34.6 | 15 | 0/3796 | 0.00 | 0 | 0.00 | 1.48 | 11.9% | 52/262 | 0(0.0%) / 1 | 0 | 0 | 7.68 | 488.2 |
+| Moonwalk | 34.7 | 17 | 6/3796 | 6.04 | 6 | 7.99 | 9.51 | 12.3% | 177/292 | 0(0.0%) / 1 | 0 | 0 | 8.45 | 542.2 |
+| Pop hits | 37.7 | 25 | 0/3796 | 0.00 | 0 | 0.00 | 1.92 | 11.7% | 55/292 | 0(0.0%) / 3 | 0 | 0 | 7.52 | 479.0 |
+| Pose point | 36.4 | 15 | 0/3796 | 0.00 | 0 | 0.00 | 1.38 | 10.5% | 15/231 | 0(0.0%) / 2 | 0 | 0 | 8.14 | 472.9 |
+| Toe stand | 34.7 | 29 | 0/3796 | 0.00 | 0 | 0.00 | 1.86 | 10.7% | 28/231 | 0(0.0%) / 1 | 0 | 0 | 7.37 | 499.7 |
+
+Moonwalk's seam gap rose with the knot contacts and layer iterations (1.57 to 9.51 mm). It is within 15 mm. Hand-skirt intersections remain (1-177 frames per clip): `SCHOOL_UNIFORM_HAND_SKIRT_CONTACT_FEASIBILITY.md`.
+
+#### Test, Accurate (8 substeps, 12 iterations)
+
+| Clip | Frames | Penetrating | Depth mm | Max gap mm | Waist | Sleeve | Collar | Other | Waist rise mm | Stretch p95 | Max stretch | Max speed m/s | Step ms | General limits |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Walk | 292 | 4/3796 | 2.78 | 1.70 | 1.44 | 1.70 | 0.03 | 1.70 | 34.6@0.12s | 11.5% | 444% | 26.17 | 760.4 | within |
+| Jump | 231 | 0/3796 | 0.00 | 1.88 | 1.19 | 1.80 | 0.03 | 1.88 | 46.5@1.38s | 13.5% | 381% | 17.89 | 677.2 | within |
+| Squat | 255 | 4/3796 | 4.69 | 1.72 | 0.99 | 1.67 | 0.00 | 1.72 | 34.7@0.12s | 12.0% | 478% | 35.19 | 572.5 | within |
+| Spin | 231 | 13/3796 | 4.56 | 1.93 | 1.46 | 1.93 | 0.00 | 1.48 | 34.7@0.12s | 13.5% | 783% | 37.05 | 520.6 | within |
+| Dance step | 292 | 0/3796 | 0.00 | 2.27 | 0.96 | 1.43 | 0.01 | 2.27 | 38.2@1.02s | 12.0% | 264% | 11.66 | 459.5 | within |
+| Dance mandiya | 292 | 1/3796 | 3.21 | 1.87 | 1.39 | 1.64 | 0.02 | 1.87 | 34.6@0.12s | 14.7% | 761% | 52.37 | 474.8 | within |
+| Dance turn | 262 | 0/3796 | 0.00 | 1.48 | 0.88 | 1.48 | 0.03 | 0.92 | 34.6@0.12s | 11.9% | 203% | 17.60 | 481.3 | within |
+| Moonwalk | 292 | 6/3796 | 6.04 | 9.51 | 1.24 | 7.15 | 0.01 | 9.51 | 34.7@0.12s | 12.3% | 476% | 38.28 | 513.7 | within |
+| Pop hits | 292 | 0/3796 | 0.00 | 1.92 | 1.10 | 1.56 | 0.02 | 1.92 | 37.7@1.88s | 11.7% | 440% | 48.38 | 486.5 | within |
+| Pose point | 231 | 0/3796 | 0.00 | 1.38 | 1.20 | 1.38 | 0.00 | 1.38 | 36.4@2.37s | 10.5% | 406% | 31.07 | 509.4 | within |
+| Toe stand | 231 | 0/3796 | 0.00 | 1.86 | 1.49 | 1.65 | 0.01 | 1.86 | 34.7@0.12s | 10.7% | 367% | 27.77 | 539.4 | within |
+
+| Clip | Knot drift mm | Crossing (worst frame) | Frames with crossing | Final frame | Crossing depth mm | On panel (bodice/sleeve/skirt/collar) | Opening | Ambiguous | Inside body | Tie speed m/s | Swing deg | Tie limits |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Walk | 8.38@2.78s | 0(0.0%)@0.00s | 0/292 | 0 | 0.0 | 0/0/0/0 | 0 | 5 | 0 | 2.13 | 40.2 | within |
+| Jump | 9.03@1.40s | 1(2.4%)@1.15s | 1/231 | 0 | 6.1 | 1/0/0/0 | 32 | 5 | 0 | 10.51 | 163.7 | **exceeds** |
+| Squat | 8.19@2.50s | 0(0.0%)@0.00s | 0/255 | 0 | 0.0 | 0/0/0/0 | 0 | 5 | 0 | 4.79 | 33.7 | within |
+| Spin | 7.72@2.32s | 3(7.1%)@2.13s | 13/231 | 0 | 57.0 | 2/0/1/0 | 0 | 5 | 0 | 5.48 | 78.7 | **exceeds** |
+| Dance step | 7.63@1.73s | 0(0.0%)@0.00s | 0/292 | 0 | 0.0 | 0/0/0/0 | 0 | 5 | 0 | 8.00 | 46.6 | within |
+| Dance mandiya | 8.57@1.25s | 0(0.0%)@0.00s | 0/292 | 0 | 0.0 | 0/0/0/0 | 0 | 23 | 0 | 4.74 | 26.5 | within |
+| Dance turn | 7.68@2.13s | 0(0.0%)@0.00s | 0/262 | 0 | 0.0 | 0/0/0/0 | 0 | 5 | 0 | 1.99 | 35.1 | within |
+| Moonwalk | 8.45@3.63s | 0(0.0%)@0.00s | 0/292 | 0 | 0.0 | 0/0/0/0 | 0 | 5 | 0 | 3.27 | 28.0 | within |
+| Pop hits | 7.52@3.20s | 0(0.0%)@0.00s | 0/292 | 0 | 0.0 | 0/0/0/0 | 0 | 5 | 0 | 2.20 | 33.9 | within |
+| Pose point | 8.14@0.87s | 0(0.0%)@0.00s | 0/231 | 0 | 0.0 | 0/0/0/0 | 0 | 5 | 0 | 2.17 | 26.9 | within |
+| Toe stand | 7.37@0.57s | 0(0.0%)@0.00s | 0/231 | 0 | 0.0 | 0/0/0/0 | 0 | 5 | 0 | 0.86 | 26.9 | within |
+
+#### Test, Interactive (4 substeps, 12 iterations)
+
+| Clip | Frames | Penetrating | Depth mm | Max gap mm | Waist | Sleeve | Collar | Other | Waist rise mm | Stretch p95 | Max stretch | Max speed m/s | Step ms | General limits |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Walk | 292 | 2/3796 | 1.43 | 7.79 | 1.02 | 7.79 | 0.00 | 7.76 | 5.9@0.18s | 14.5% | 404% | 17.85 | 280.6 | within |
+| Jump | 231 | 0/3796 | 0.00 | 1.52 | 1.52 | 1.24 | 0.01 | 1.52 | 38.7@1.32s | 18.8% | 397% | 13.18 | 237.9 | within |
+| Squat | 255 | 4/3796 | 3.65 | 1.21 | 1.18 | 1.21 | 0.00 | 1.21 | 5.9@0.18s | 14.2% | 410% | 18.19 | 246.8 | within |
+| Spin | 231 | 14/3796 | 4.39 | 1.45 | 1.31 | 1.45 | 0.00 | 1.42 | 37.4@1.88s | 17.8% | 1019% | 28.94 | 234.9 | within |
+| Dance step | 292 | 0/3796 | 0.00 | 2.21 | 0.88 | 1.22 | 0.01 | 2.21 | 30.0@0.67s | 18.5% | 236% | 11.76 | 216.4 | within |
+| Dance mandiya | 292 | 2/3796 | 2.42 | 1.71 | 1.21 | 1.56 | 0.04 | 1.71 | 25.6@3.90s | 17.7% | 734% | 22.07 | 227.1 | within |
+| Dance turn | 262 | 0/3796 | 0.00 | 1.26 | 0.01 | 1.26 | 0.02 | 1.24 | 21.5@0.67s | 16.1% | 212% | 10.37 | 221.2 | within |
+| Moonwalk | 292 | 4/3796 | 6.28 | 1.88 | 0.98 | 1.88 | 0.00 | 1.36 | 5.9@0.18s | 14.6% | 432% | 16.77 | 242.8 | within |
+| Pop hits | 292 | 0/3796 | 0.00 | 1.86 | 0.46 | 1.86 | 0.00 | 1.40 | 20.1@1.95s | 15.5% | 495% | 19.35 | 227.1 | within |
+| Pose point | 231 | 0/3796 | 0.00 | 1.07 | 0.04 | 0.75 | 0.00 | 1.07 | 15.3@1.03s | 12.8% | 473% | 24.39 | 223.3 | within |
+| Toe stand | 231 | 0/3796 | 0.00 | 1.56 | 0.00 | 1.54 | 0.03 | 1.56 | 9.7@1.17s | 13.3% | 355% | 18.33 | 231.6 | within |
+
+| Clip | Knot drift mm | Crossing (worst frame) | Frames with crossing | Final frame | Crossing depth mm | On panel (bodice/sleeve/skirt/collar) | Opening | Ambiguous | Inside body | Tie speed m/s | Swing deg | Tie limits |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Walk | 9.21@2.17s | 0(0.0%)@0.00s | 0/292 | 0 | 0.0 | 0/0/0/0 | 0 | 3 | 0 | 3.07 | 37.8 | within |
+| Jump | 7.47@0.87s | 1(2.4%)@1.08s | 7/231 | 0 | 12.8 | 0/0/0/1 | 33 | 7 | 0 | 7.96 | 158.7 | **exceeds** |
+| Squat | 7.97@2.52s | 0(0.0%)@0.00s | 0/255 | 0 | 0.0 | 0/0/0/0 | 0 | 2 | 0 | 3.07 | 25.0 | within |
+| Spin | 8.36@2.33s | 5(11.9%)@1.85s | 31/231 | 0 | 121.3 | 0/0/5/0 | 0 | 7 | 0 | 3.51 | 65.5 | **exceeds** |
+| Dance step | 8.39@1.32s | 0(0.0%)@0.00s | 0/292 | 0 | 0.0 | 0/0/0/0 | 0 | 5 | 0 | 2.90 | 53.3 | within |
+| Dance mandiya | 8.04@3.97s | 0(0.0%)@0.00s | 0/292 | 0 | 0.0 | 0/0/0/0 | 0 | 7 | 0 | 3.19 | 45.9 | within |
+| Dance turn | 8.24@2.17s | 0(0.0%)@0.00s | 0/262 | 0 | 0.0 | 0/0/0/0 | 0 | 7 | 0 | 3.88 | 48.7 | within |
+| Moonwalk | 6.91@1.02s | 0(0.0%)@0.00s | 0/292 | 0 | 0.0 | 0/0/0/0 | 0 | 2 | 0 | 3.07 | 25.5 | within |
+| Pop hits | 6.02@3.52s | 0(0.0%)@0.00s | 0/292 | 0 | 0.0 | 0/0/0/0 | 0 | 3 | 0 | 3.07 | 24.8 | within |
+| Pose point | 3.45@0.77s | 0(0.0%)@0.00s | 0/231 | 0 | 0.0 | 0/0/0/0 | 0 | 1 | 0 | 3.07 | 21.5 | within |
+| Toe stand | 3.39@0.63s | 0(0.0%)@0.00s | 0/231 | 0 | 0.0 | 0/0/0/0 | 0 | 1 | 0 | 3.07 | 22.9 | within |
+
+The Interactive Toe stand tie row was read from its own log line; the table generator picked up another test's line.
+
+#### Captures
+
+`images/school_uniform_motion_review_v3/`: 83 frames, the same frame choice as the second phase, from the final desktop binary, with `manifest.csv`. Also there:
+
+- `closeup_toe_stand_tie_a270/271/272`: the former crossing frame. The tie hangs in front of the skirt gathers.
+- `closeup_squat_knot_neck_a342`: the knot in the collar V, clear of the chin and neck.
+
+The earlier sets (`_review/`, `_review_v2/`) are kept unchanged.
+
+## 2026-11-08 (second phase), historical
 
 ## 1. Result
 

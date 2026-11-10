@@ -30,6 +30,11 @@ struct MotionClothResult {
     float worstMeanDepth = 0;                      // mean depth over penetrating particles, worst measured frame
     float worstMaxTime = 0;                        // time of the largest single-constraint stretch
     double worstStepMs = 0;                        // slowest frame
+    // Stretch relative to the FITTED state (2026-11-10, GARMENT_LIBRARY_UNDERWEAR.md), reported and never gated: edge
+    // elongation over its length at the start of the run, p95 per frame, worst frame. worstP95 (the gated metric) measures
+    // elongation over the flat-pattern rest length, which includes the tension a fitted garment holds at rest; this one
+    // isolates what the motion adds (a close-fitting garment is pre-tensioned by design).
+    float worstFitP95 = 0;
     // State of the last frame of the run.
     float finalGap = 0, finalP95 = 0, finalDepth = 0;
     size_t finalPenetrating = 0;
@@ -47,6 +52,21 @@ struct RunOptions {
     // Optional garment-specific per-frame measurement, called after every step (empty: no effect on the run).
     std::function<void(const GarmentSimulation&, const DeformableBodyCollider&, const MotionController&, float)> onFrame;
 };
+
+// Fitted-state stretch (MotionClothResult::worstFitP95): 95th percentile over the distance constraints of
+// max(0, (|x1 - x2| - L0) / L0), where L0 is the constraint's length in the reference (fitted) state, not its flat-pattern
+// rest length. Compression counts as 0, as in GarmentSimulation::strain(). The index is floor(0.95 (n - 1)) of the sorted
+// values, the same order statistic strain() uses. Exposed for test_motion_metrics.
+inline float fitStateStretchP95(const std::vector<Vec3>& X, const std::vector<XPBDDistanceConstraintData>& C,
+                                const std::vector<float>& referenceLength, std::vector<float>& scratch) {
+    scratch.clear();
+    for (size_t k = 0; k < C.size() && k < referenceLength.size(); ++k)
+        scratch.push_back(std::max(0.0f, (glm::length(X[C[k].p1] - X[C[k].p2]) - referenceLength[k]) / std::max(referenceLength[k], 1e-9f)));
+    if (scratch.empty()) return 0.0f;
+    const size_t q = static_cast<size_t>(0.95 * (scratch.size() - 1));
+    std::nth_element(scratch.begin(), scratch.begin() + q, scratch.end());
+    return scratch[q];
+}
 
 inline std::vector<NamedClip> loadZdecnClips(const CharacterAsset& body) {
     std::vector<NamedClip> clips;
@@ -86,6 +106,10 @@ inline MotionClothResult run(const CharacterAsset& body, const GarmentSimulation
     GarmentSimulation sim;
     sim.copyStateFrom(fitted, collider);
     sim.setSubsteps(opt.substeps);
+    std::vector<float> fitLength;   // edge lengths of the fitted state (worstFitP95)
+    fitLength.reserve(sim.solver().distanceConstraints.size());
+    for (const auto& c : sim.solver().distanceConstraints) fitLength.push_back(glm::length(sim.solver().positions[c.p1] - sim.solver().positions[c.p2]));
+    std::vector<float> fitStretch;
     const int index = motion.addClip(clip);
     motion.setCrossfadeSeconds(0.5f);
     motion.setClipIndex(index);                    // crossfade from the fitting pose
@@ -110,6 +134,8 @@ inline MotionClothResult run(const CharacterAsset& body, const GarmentSimulation
         const StrainStats st = sim.strain();
         if (st.p95 > r.worstP95) { r.worstP95 = st.p95; r.worstP95Time = t; }
         if (st.max > r.worstMax) { r.worstMax = st.max; r.worstMaxTime = t; }
+        if (!fitLength.empty())
+            r.worstFitP95 = std::max(r.worstFitP95, fitStateStretchP95(sim.solver().positions, sim.solver().distanceConstraints, fitLength, fitStretch));
         r.worstStepMs = std::max(r.worstStepMs, static_cast<double>(m.stepMilliseconds));
         r.finalGap = gapNow;
         r.finalP95 = st.p95;
@@ -159,10 +185,10 @@ inline void printResult(const char* tag, const char* garment, const std::string&
     std::printf("METRIC %s garment=%s clip=%s finite=%d within_limits=%d known_limitation=%d "
                 "penetrating_worst=%zu/%zu depth_max_mm=%.2f seam_gap_max_mm=%.2f seam_gap_time_s=%.2f "
                 "stretch_p95_worst=%.3f stretch_max_worst=%.2f speed_max=%.2f correction_max_mm=%.1f "
-                "rms_depth_worst_mm=%.2f shoulder_armpit_penetrating_worst=%zu shoulder_armpit_depth_max_mm=%.2f step_ms=%.1f\n",
+                "rms_depth_worst_mm=%.2f shoulder_armpit_penetrating_worst=%zu shoulder_armpit_depth_max_mm=%.2f step_ms=%.1f stretch_fit_p95_worst=%.3f\n",
                 tag, garment, clip.c_str(), r.finite, within, known, r.worstPenetrating, r.particles, r.worstDepth * 1000.0f,
                 r.worstGap * 1000.0f, r.worstGapTime, r.worstP95, r.worstMax, r.maxSpeed, r.maxCorrection * 1000.0f,
-                r.worstRmsDepth * 1000.0f, r.worstShoulderPenetrating, r.worstShoulderDepth * 1000.0f, r.stepMs);
+                r.worstRmsDepth * 1000.0f, r.worstShoulderPenetrating, r.worstShoulderDepth * 1000.0f, r.stepMs, r.worstFitP95);
     std::fflush(stdout);
 }
 

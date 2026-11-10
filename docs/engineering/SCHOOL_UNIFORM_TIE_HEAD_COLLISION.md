@@ -1,5 +1,7 @@
 # School Uniform: Tie and Head Collision
 
+> **Update 2026-11-09.** The knot × neck intersections below are fixed. The kinematic knot now takes part in body contact (`ClothSimSettings::kinematicFollowersInContacts`): 0 pairs in all 11 clips, knot drift at most 9 mm. Knot × neck and blade × face are now gated in `test_school_uniform_motion_cloth`. Details: `SCHOOL_UNIFORM_TIE_REMAINING_FAILURES.md`. The text below is the earlier record.
+
 Status on 2026-11-08. In Accurate Jump the tie flies up in front of the face (swing about 140°). The question was whether it goes *through* the face or only in front of it, and how often the tie meets the head in other clips.
 
 ## Measure

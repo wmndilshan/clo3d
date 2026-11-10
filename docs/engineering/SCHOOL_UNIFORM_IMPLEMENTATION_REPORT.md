@@ -2,7 +2,54 @@
 
 A Sri Lankan-*style* white school frock with a gathered skirt and a separate tie, built through the real pattern, sewing, fitting, XPBD and rendering pipeline. It is not an official specification: school uniforms differ, and colours and the tie are configuration.
 
-## Current status (2026-11-08, second phase: collision architecture)
+## Current status (2026-11-10, fifth phase)
+
+**Tie reliability improved; hand/skirt issue remains.** Details: `SCHOOL_UNIFORM_RELIABILITY_FINAL.md`, `GARMENT_LIBRARY_VALIDATION.md`.
+
+- **Full CTest** in a clean build: 59/59 passed.
+- **Accurate:** all 11 clips strict, with **no tie waivers**.
+  - Crossings are now confirmed by the frock's generalized winding number. The Spin open-hem event and the Mandiya inward-pleat events were not crossings.
+  - Jump's genuine 1.3 mm crossing is removed by a garment-scoped detect margin of 1.0.
+- **Still open:**
+  - the standard tie rises over the face in Jump (13/231 frames). The optional `tieClip` (off by default) removes it but has 1/42 crossings in Squat;
+  - hands pass into the skirt; hand contacts are off;
+  - Interactive Pose point: one frame with an 18.4 mm sleeve seam gap, a regression from the margin change, reported.
+
+## Status after the fourth phase (historical, 2026-11-10)
+
+**Tie reliability improved; hand/skirt issue remains.** In a clean build (`build-school-uniform-final`), full CTest passes 57 of 57 (`-E test_backend_client_live_server`). The desktop smoke test passes. Details: `SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md` (fourth phase), `SCHOOL_UNIFORM_FINAL_TIE_RELIABILITY.md`.
+
+- **Tie, Accurate:**
+  - 8 of 11 clips meet the 2% crossing limit strictly.
+  - Jump (1 of 42), Spin (1) and Dance mandiya (2) exceed it. They are within only under their unchanged 10% ceiling, so they are **not** strict passes.
+  - Jump and Mandiya are genuine one-frame crossings, 1.3 and 3.6 mm deep. Spin's is a parity artifact at the open hem, still counted.
+  - Knot × neck and blade × face are 0 in all 11 clips.
+- **Tie, Interactive:** 0 crossings and 0 knot × neck in all 11 clips. Interactive Spin was 5 crossings and 11 pairs.
+- **Crossing measurement corrected:** most of the earlier "real" crossings were the tie beside the garment, not behind it. A crossing must now also be covered by the frock, and a controlled unit test covers the change. The waiver list was narrowed from 10 clips to 3.
+- **Knot follower contact:** no longer capped per application (re-placed every substep anyway). This removed Interactive Spin's knot × neck.
+- **Hands still pass into the skirt:** 2–162 frames per Accurate clip. Hand contacts stay off; no variant measured is within every limit (`SCHOOL_UNIFORM_HAND_SKIRT_FINAL_ANALYSIS.md`).
+- **Jump:** the blade swings up to 164.6° in front of the collar, with no head intersection. This is a visual limitation.
+- **General limits:** within on all 22 runs. Seam gap at most 2.76 mm in Accurate (was 9.51 mm). Accurate step time 410–466 ms.
+
+## Status after the third phase (historical, 2026-11-09)
+
+**Improved but not motion-ready.** `test_school_uniform_motion_cloth` **passes** (22 runs, 0 failures) and `test_school_uniform_rollup` passes, on the final source (`SCHOOL_UNIFORM_FINAL_MOTION_VALIDATION.md`). It is not motion-ready because:
+
+- hands still pass into the skirt (1-177 frames per Accurate clip; 76 frames with the hand sunk in the thigh are an avatar/motion-data problem);
+- the tie crossing limit (2%) is met on 9 of 11 Accurate clips only: Jump 2.4% and Spin 7.1% are real crossings within their unchanged waivers;
+- Interactive Spin shows a 5-particle crossing and 11 knot × neck pairs (reported, not gated);
+- the tie still flies up in front of the face in Jump;
+- an Accurate step takes 470-680 ms.
+
+What changed in this phase:
+
+- **The Toe stand failure was a classifier false positive.** All 7 events had the tie in front of the frock. Crossings are now confirmed by layer parity, and the classifier's count is still printed (`SCHOOL_UNIFORM_TIE_REMAINING_FAILURES.md`).
+- **Knot × neck: 8-26 pairs → 0** in all 11 Accurate clips. The kinematic knot takes part in body contact. Now gated, with blade × face.
+- **Spin's real tie crossings fell 5 → 3**: tie/frock layer contacts are solved in the iterations.
+- **Hand contacts: feasibility measured** (65% of intersection frames have room for the cloth). They stay off: 3× the cost and seam gaps over 15 mm in 3 clips (`SCHOOL_UNIFORM_HAND_SKIRT_CONTACT_FEASIBILITY.md`).
+- **Friction reference rolled out per garment:** the grown-on tee is enabled; every other garment regressed and stays off (`GARMENT_BODY_FRICTION_ROLLOUT.md`).
+
+## Status after the second phase (historical, 2026-11-08)
 
 **Improved but not motion-ready.** The collision architecture was replaced, and Spin's winding was found and fixed. `test_school_uniform_motion_cloth` now fails on **1 of 22 runs**: Accurate Toe stand, 1 tie particle crossing of 42, not waived. It failed on 9 before. `test_school_uniform_rollup` passes. Full CTest: 56 of 57 passed.
 

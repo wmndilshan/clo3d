@@ -28,8 +28,13 @@
 //   --tie-head 0|1         SchoolUniformConfig::tieHeadContacts (head/neck vs tie)
 //   --tie-trace            print every tie crossing particle per frame (TIECROSS, TIECMP)
 //   --tie-pseudo 0|1       TieMonitor::pseudoNormals (classifier side at edges/vertices)
+//   --tie-cover none|ray|winding   TieMonitor::cover (crossing confirmation; default winding)
+//   --tie-clip DEPTH       SchoolUniformConfig::tieClip on, clip row DEPTH m below the top of the tie
 //   --knot-contacts 0|1    ClothSimSettings::kinematicFollowersInContacts (tie knot in body contact)
 //   --layer-iter 0|1       ClothSimSettings::collision.layerInIterations (tie/frock layer contacts in the iterations)
+//   --layer-thickness T    tie/frock layer pair thickness (metres; the garment's: 0.004)
+//   --layer-margin M       ClothCollisionConfig::detectMargin
+//   --layer-passes N       ClothCollisionConfig::passes
 //   --tri-maxstep M        maxStep of every triangle contact group (metres)
 //   --tri-clearance M      hand group: minBodyClearance (metres)
 //   --tri-passes N         every group: full-solve passes per substep
@@ -102,7 +107,10 @@ int main(int argc, char** argv) {
     bool tieTrace = false;
     int knotContacts = -1;
     int layerIter = -1;
+    float layerThickness = -1.0f, layerMargin = -1.0f;
+    int layerPasses = -1;
     int tiePseudo = -1;   // -1: the harness default
+    int tieCover = -1;    // -1: the harness default
     std::set<int> dump, excludeSegments;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -135,7 +143,12 @@ int main(int argc, char** argv) {
         else if (a == "--tie-trace") tieTrace = true;
         else if (a == "--knot-contacts") knotContacts = std::stoi(next());
         else if (a == "--layer-iter") layerIter = std::stoi(next());
+        else if (a == "--layer-thickness") layerThickness = std::stof(next());
+        else if (a == "--layer-margin") layerMargin = std::stof(next());
+        else if (a == "--layer-passes") layerPasses = std::stoi(next());
         else if (a == "--tie-pseudo") tiePseudo = std::stoi(next()) == 1;
+        else if (a == "--tie-cover") { const std::string v = next(); tieCover = v == "none" ? 0 : v == "ray" ? 1 : 2; }
+        else if (a == "--tie-clip") { config.tieClip = true; config.tieClipDepth = std::stof(next()); }
         else if (a == "--tri-maxstep") triMaxStep = std::stof(next());
         else if (a == "--tri-clearance") triClearance = std::stof(next());
         else if (a == "--tri-passes") triPasses = std::stoi(next());
@@ -173,6 +186,9 @@ int main(int argc, char** argv) {
     if (triPasses >= 0) for (auto& grp : g.sim.bodyTriangleGroups) grp.passes = triPasses;
     if (knotContacts >= 0) g.sim.kinematicFollowersInContacts = knotContacts == 1;
     if (layerIter >= 0) g.sim.collision.layerInIterations = layerIter == 1;
+    if (layerThickness > 0.0f) for (auto& lp : g.sim.collision.layerPairs) lp.thickness = layerThickness;
+    if (layerMargin >= 0.0f) g.sim.collision.detectMargin = layerMargin;
+    if (layerPasses > 0) g.sim.collision.passes = layerPasses;
     if (armSideMaxPush >= 0.0f) g.sim.armSideMaxPush = armSideMaxPush;
     if (armSide == 0) {
         g.sim.armSideMode = 0;
@@ -485,6 +501,8 @@ int main(int argc, char** argv) {
     const auto userFrame = opt.onFrame;
     TieMonitor tieMon;
     if (tiePseudo >= 0) tieMon.pseudoNormals = tiePseudo == 1;
+    if (tieCover >= 0) tieMon.cover = static_cast<TieMonitor::Cover>(tieCover);
+    tieMon.knotLength = config.tieKnotLength;
     tieMon.init(g.sewn, fitted);
     tieMon.trace = tieTrace;
     bool tieHead = false;

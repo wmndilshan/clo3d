@@ -310,7 +310,7 @@ void AppShell::renderCharacterStudio(SimulationSession& session) {
         }
         if (ImGui::BeginTabItem("Garment")) {
             const GarmentKind kinds[] = {GarmentKind::SetInSleeveTee, GarmentKind::FittedTee, GarmentKind::Blouse, GarmentKind::SareeBlouse,
-                                         GarmentKind::SareeOutfit, GarmentKind::Jeans, GarmentKind::DenimShorts, GarmentKind::RevisedSkirt,
+                                         GarmentKind::SareeOutfit, GarmentKind::Jeans, GarmentKind::DenimShorts, GarmentKind::BoxerShorts, GarmentKind::Briefs, GarmentKind::RevisedSkirt,
                                          GarmentKind::Skirt, GarmentKind::SchoolUniform, GarmentKind::LegacyShell};
             for (GarmentKind k : kinds) {
                 if (ImGui::RadioButton(garmentKindName(k), session.garmentKind() == k)) {
@@ -829,7 +829,9 @@ void AppShell::renderContextInspector(
         }
 
         ImGui::Separator();
-        constructionTree_.render(GarmentType::T_SHIRT, ConstructionGraph{});
+        // The garment actually simulated (a fixed T-shirt label was shown for every garment before).
+        if (session_) constructionTree_.render(std::string(garmentKindName(session_->garmentKind())), ConstructionGraph{});
+        else constructionTree_.render(GarmentType::T_SHIRT, ConstructionGraph{});
     }
 }
 
