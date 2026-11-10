@@ -22,6 +22,7 @@ target_link_libraries(clo3d_desktop PRIVATE
     clo3d_temporal
     clo3d_physics
     clo3d_fitting
+    clo3d_footwear
     opengl32
     winhttp
 )
@@ -30,4 +31,7 @@ if(BUILD_TESTING)
     # Launches the real desktop app, fits the default garment on the SMPL avatar, renders 3 frames and exits.
     add_test(NAME desktop_smoke COMMAND clo3d_desktop --smoke-frames 3 --wait-fit --view3d)
     set_tests_properties(desktop_smoke PROPERTIES TIMEOUT 300 PASS_REGULAR_EXPRESSION "SMOKE frames=3 fitted=1")
+    # The same application with shoes over socks, cloth simulating, walking.
+    add_test(NAME desktop_footwear_smoke COMMAND clo3d_desktop --smoke-frames 30 --wait-fit --view3d --garment shell --no-garment --footwear school_shoe --sock ankle --footwear-simulate --clip "ZD-ECN Walk")
+    set_tests_properties(desktop_footwear_smoke PROPERTIES TIMEOUT 300 PASS_REGULAR_EXPRESSION "SMOKE frames=30" LABELS footwear)
 endif()

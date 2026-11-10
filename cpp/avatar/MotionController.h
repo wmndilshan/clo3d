@@ -119,13 +119,16 @@ public:
     uint64_t poseRevision() const { updatePose(); return revision_; }
 
     SkeletonPose currentPose() const {
-        SkeletonPose target = restPose_ || clips_.empty() ? SkeletonPose{} : samplePose(clips_[current_].clip, player_.timeSeconds());
-        if (fade_.active && crossfadeSeconds_ > 0.0f) {
-            const float w = minimumJerk(fade_.elapsed / crossfadeSeconds_);
-            return blendPoses(fade_.from, target, w);
-        }
+        SkeletonPose target = clipPose();
+        if (overlayActive_) for (int j = 0; j < kSmplJointCount; ++j) target.local[j] = target.local[j] * overlay_[j];
         return target;
     }
+
+    // Optional local rotations composed onto every evaluated pose (off by default: poses are exactly the clip's). Clip data is not touched. Used by
+    // footwear that needs the foot in a raised-heel posture.
+    void setJointOverlay(const std::array<glm::quat, kSmplJointCount>& overlay) { overlay_ = overlay; overlayActive_ = true; markDirty(); }
+    void clearJointOverlay() { if (overlayActive_) { overlayActive_ = false; markDirty(); } }
+    bool jointOverlayActive() const { return overlayActive_; }
 
     const PoseEvaluation& evaluation() const { updatePose(); return eval_; }
 
@@ -171,9 +174,19 @@ public:
 private:
     struct Fade { bool active = false; float elapsed = 0.0f; SkeletonPose from; };
 
+    // The clip (or rest) pose with any crossfade, without the overlay. A crossfade starts from this, so the overlay is composed exactly once.
+    SkeletonPose clipPose() const {
+        SkeletonPose target = restPose_ || clips_.empty() ? SkeletonPose{} : samplePose(clips_[current_].clip, player_.timeSeconds());
+        if (fade_.active && crossfadeSeconds_ > 0.0f) {
+            const float w = minimumJerk(fade_.elapsed / crossfadeSeconds_);
+            return blendPoses(fade_.from, target, w);
+        }
+        return target;
+    }
+
     void beginFade() {
         if (crossfadeSeconds_ <= 0.0f) { fade_ = {}; return; }
-        fade_.from = currentPose();
+        fade_.from = clipPose();
         fade_.elapsed = 0.0f;
         fade_.active = true;
     }
@@ -207,6 +220,8 @@ private:
     mutable PoseEvaluation eval_;
     mutable std::vector<Vec3> correctedBind_;
     bool poseCorrectives_ = true;
+    std::array<glm::quat, kSmplJointCount> overlay_{};
+    bool overlayActive_ = false;
 };
 
 } // namespace clo3d

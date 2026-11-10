@@ -37,6 +37,10 @@ namespace {
 //   --outfit FILE (saree outfit JSON), --saree-pattern 0-4, --blouse-style 0-3, --inspect (flat pattern), --attachments
 //   --garment dupatta|shawl (saree blouse + accessory), --accessory dupatta|shawl (with the saree), --legacy-outfit,
 //   --no-petticoat, --hide-saree (petticoat layer inspection), --sync-outfit (build on the main thread)
+//   --footwear flipflop|slipper|sandal|school_shoe|casual_shoe|sneaker, --sock no_show|ankle|crew|knee_high, --footwear-simulate,
+//   --footwear-file FILE, --sock-stripes N, --hide-left-foot, --hide-right-foot, --hide-sole, --footwear-collision, --footwear-measure,
+//   --heel-height MM, --flat-foot (heeled products on the unposed foot, to see the mismatch), --no-garment-contact, --no-avatar,
+//   --footwear-wireframe, --footwear-tab, --orbit YAW PITCH (degrees, absolute), --target X Z (camera target), --no-floor
 //   --garment school_uniform | school_uniform_notie, --no-fold-shading
 //   --garment boxer_shorts (GARMENT_LIBRARY_UNDERWEAR.md), --garment briefs (BRIEFS_IMPLEMENTATION_AND_VALIDATION.md)
 struct LaunchOptions {
@@ -55,7 +59,13 @@ struct LaunchOptions {
     int sareePattern = -1, blouseStyle = -1;       // --saree-pattern N, --blouse-style N
     bool inspect = false, attachments = false;     // --inspect (flat saree pattern), --attachments
     std::string accessory;
-    bool legacyOutfit = false, noPetticoat = false, hideSaree = false, syncOutfit = false, outfitTab = false, collisionDiagnostics = false, noFoldShading = false, collapseStudio = false;
+    bool legacyOutfit = false, noPetticoat = false, hideSaree = false, syncOutfit = false, outfitTab = false;
+    std::string footwear, sock, footwearFile;
+    bool footwearSimulate = false, hideLeftFoot = false, hideRightFoot = false, hideSole = false, footwearCollision = false, footwearMeasure = false, footwearWireframe = false, footwearTab = false;
+    int sockStripes = -1;
+    float orbitYaw = 0.0f, orbitPitch = 0.0f, targetX = 0.0f, targetZ = 0.0f;
+    bool hasOrbit = false, hasTarget = false, noFloor = false, flatFoot = false, noGarmentContact = false, noAvatar = false;
+    float heelHeightMm = -1.0f;
 };
 
 LaunchOptions parseLaunchOptions(int argc, char** argv) {
@@ -100,6 +110,25 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
         else if (a == "--hide-saree") o.hideSaree = true;
         else if (a == "--sync-outfit") o.syncOutfit = true;
         else if (a == "--outfit-tab") o.outfitTab = true;
+        else if (a == "--no-floor") o.noFloor = true;
+        else if (a == "--footwear") o.footwear = next();
+        else if (a == "--heel-height") o.heelHeightMm = std::stof(next());
+        else if (a == "--flat-foot") o.flatFoot = true;
+        else if (a == "--no-garment-contact") o.noGarmentContact = true;
+        else if (a == "--no-avatar") o.noAvatar = true;
+        else if (a == "--sock") o.sock = next();
+        else if (a == "--footwear-file") o.footwearFile = next();
+        else if (a == "--footwear-simulate") o.footwearSimulate = true;
+        else if (a == "--sock-stripes") o.sockStripes = std::atoi(next().c_str());
+        else if (a == "--hide-left-foot") o.hideLeftFoot = true;
+        else if (a == "--hide-right-foot") o.hideRightFoot = true;
+        else if (a == "--hide-sole") o.hideSole = true;
+        else if (a == "--footwear-collision") o.footwearCollision = true;
+        else if (a == "--footwear-measure") o.footwearMeasure = true;
+        else if (a == "--footwear-wireframe") o.footwearWireframe = true;
+        else if (a == "--footwear-tab") o.footwearTab = true;
+        else if (a == "--orbit") { o.hasOrbit = true; o.orbitYaw = std::stof(next()); o.orbitPitch = std::stof(next()); }
+        else if (a == "--target") { o.hasTarget = true; o.targetX = std::stof(next()); o.targetZ = std::stof(next()); }
         else if (a == "--collision-diagnostics") o.collisionDiagnostics = true;
         else if (a == "--no-fold-shading") o.noFoldShading = true;
         else if (a == "--collapse-studio") o.collapseStudio = true;
@@ -176,6 +205,33 @@ int main(int argc, char** argv) {
     clo3d::ui::AppShell appShell;
     appShell.initialize(&appState, &commandHistory, window);
 
+    // Footwear: an independent session next to the garment simulation (FOOTWEAR_ARCHITECTURE.md).
+    clo3d::ui::FootwearSession footwear;
+    if (!footwear.initialize(simulation.character())) std::cerr << "Footwear: body collider could not be built\n";
+    appShell.setFootwear(&footwear);
+    viewportRenderer.setFootwear(&footwear);
+    appShell.showFootwearTab(launch.footwearTab);
+    if (!launch.footwearFile.empty()) {
+        std::string msg;
+        if (!footwear.loadDefinition(launch.footwearFile, msg)) { std::cerr << msg << "\n"; return 2; }
+    } else if (!launch.footwear.empty() || !launch.sock.empty()) {
+        clo3d::FootwearDefinition def = clo3d::FootwearDefinition::make(clo3d::footwearKindFromKey(launch.footwear), clo3d::sockStyleFromKey(launch.sock));
+        if (launch.sockStripes >= 0) def.sockDesign.stripeCount = launch.sockStripes;
+        if (launch.heelHeightMm > 0.0f) def.heel.heelHeight = launch.heelHeightMm * 0.001f;
+        if (launch.flatFoot) def.poseFoot = false;
+        footwear.apply(def);
+    }
+    if (launch.noGarmentContact) footwear.collideGarments() = false;
+    if (!launch.outfit.empty()) { std::string msg; if (!footwear.applyFromOutfit(launch.outfit, msg)) std::cerr << msg << "\n"; else if (!msg.empty()) std::cout << msg << "\n"; }
+    footwear.setAccurate(launch.accurate);
+    footwear.display().showLeft = !launch.hideLeftFoot;
+    footwear.display().showRight = !launch.hideRightFoot;
+    footwear.display().showSole = !launch.hideSole;
+    footwear.display().showCollision = launch.footwearCollision;
+    footwear.display().showMeasurements = launch.footwearMeasure;
+    footwear.display().wireframe = launch.footwearWireframe;
+    bool footwearSimStarted = false;
+
     // ── Launch options (automation / smoke testing) ─────────────────────────
     if (launch.view3d) appShell.setViewportMode3D();
     if (launch.collapseStudio) appShell.setStudioCollapsedAtStart(true);
@@ -251,6 +307,10 @@ int main(int argc, char** argv) {
     else if (launch.camera == "left") appShell.camera().applyPreset(clo3d::Camera::Preset::Left);
     else if (launch.camera == "right") appShell.camera().applyPreset(clo3d::Camera::Preset::Right);
     if (launch.frameDistance > 0.0f) appShell.camera().setFraming(launch.frameY, launch.frameDistance);
+    if (launch.hasTarget) { appShell.camera().target.x = launch.targetX; appShell.camera().target.z = launch.targetZ; appShell.camera().setFraming(appShell.camera().target.y, appShell.camera().distance); }
+    if (launch.hasOrbit) { appShell.camera().yaw = launch.orbitYaw; appShell.camera().pitch = launch.orbitPitch; appShell.camera().setFraming(appShell.camera().target.y, appShell.camera().distance); }
+    if (launch.noFloor) appShell.viewportOptions().showFloor = false;
+    if (launch.noAvatar) appShell.viewportOptions().showAvatar = false;
     bool launchMotionStarted = false;
     int smokeFrame = 0;
 
@@ -265,14 +325,17 @@ int main(int argc, char** argv) {
         if (launch.smokeFrames >= 0) frameDt = 1.0f / 60.0f;  // reproducible automated runs
 
         // Automated runs start motion/simulation once the garment fit is complete.
-        const bool preparing = simulation.fitting() || simulation.outfitJob().busy();
+        const bool preparing = simulation.fitting() || simulation.outfitJob().busy() || footwear.busy();
         if (!launchMotionStarted && !preparing && (launch.simulate || !launch.clip.empty() || !launch.bvh.empty())) {
             if (!launch.clip.empty() || !launch.bvh.empty()) simulation.motion().setPlaying(true);
             simulation.isSimulating() = launch.simulate;
             launchMotionStarted = true;
         }
 
+        footwear.attachGarment(simulation.cpuSolver(), simulation.motion());
         simulation.advance(frameDt);
+        footwear.advance(frameDt, simulation.motion(), simulation.bodyMesh());
+        if (launch.footwearSimulate && !footwearSimStarted && footwear.hasSock() && !preparing) { footwear.simulate(simulation.motion(), simulation.bodyMesh()); footwearSimStarted = true; }
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
@@ -292,6 +355,8 @@ int main(int argc, char** argv) {
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         viewportRenderer.renderScene(simulation, appShell.sceneOverlayBounds(), w, h);
 
+        if (launch.smokeFrames >= 0 && !(launch.waitFit && (simulation.fitting() || simulation.outfitJob().busy() || footwear.busy()))) {
+            if (++smokeFrame >= launch.smokeFrames) {
         if (launch.smokeFrames >= 0 && !(launch.waitFit && (simulation.fitting() || simulation.outfitJob().busy()))) {
             ++smokeFrame;
             if (!launch.screenshot.empty() && std::find(launch.captureFrames.begin(), launch.captureFrames.end(), smokeFrame) != launch.captureFrames.end()) {

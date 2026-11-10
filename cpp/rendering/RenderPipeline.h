@@ -128,6 +128,9 @@ public:
         glBindVertexArray(0);
     }
 
+    // Draws use this registered shader instead of the character surface shader until cleared (null). Same uniforms and vertex layout required.
+    void setSurfaceShaderOverride(const char* name) { m_surfaceShaderOverride = name; }
+
     void shutdown() {
         for (auto& [slot, r] : m_renderers) if (r) r->cleanup();
         m_renderers.clear();
@@ -149,7 +152,7 @@ private:
     }
 
     void drawWithFrame(ClothRenderer& r, const RenderFrame& frame, bool wireframe) {
-        auto shader = ShaderManager::instance().getShader("CharacterSurfaceShader");
+        auto shader = ShaderManager::instance().getShader(m_surfaceShaderOverride ? m_surfaceShaderOverride : "CharacterSurfaceShader");
         if (!shader) return;
         const Mat4 model(1.0f);
         const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(model)));
@@ -203,6 +206,7 @@ private:
     std::map<int, std::unique_ptr<ClothRenderer>> m_renderers;
     GLuint m_floorVao = 0;
     GLuint m_floorVbo = 0;
+    const char* m_surfaceShaderOverride = nullptr;
 };
 
 } // namespace clo3d

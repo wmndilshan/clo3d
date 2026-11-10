@@ -5,6 +5,7 @@
 #include "cpp/rendering/RenderPipeline.h"
 #include "cpp/scene/Camera.h"
 #include "SimulationSession.h"
+#include "FootwearSession.h"
 
 namespace clo3d::ui {
 
@@ -48,6 +49,9 @@ public:
         return pipeline_.initialize(width, height);
     }
 
+    // Optional footwear drawn after the garment; its ground plane replaces y = 0 for the floor (null: no footwear).
+    void setFootwear(const FootwearSession* footwear) { footwear_ = footwear; }
+
     void renderScene(const SimulationSession& session,
                      const SceneOverlayBounds& overlay,
                      int framebufferWidth,
@@ -89,7 +93,9 @@ public:
         if (opt.showFloor) {
             const Vec3 pelvis = session.motion().evaluation().jointPositions[kPelvis];
             const float lift = std::clamp(pelvis.y - session.character().rig.restJoints[kPelvis].y, -0.5f, 0.5f);
-            pipeline_.drawFloor(frame, Vec2(pelvis.x, pelvis.z), 0.45f + 0.2f * std::abs(lift), kBackground);
+            RenderFrame floorFrame = frame;
+            if (footwear_) floorFrame.view = frame.view * glm::translate(Mat4(1.0f), Vec3(0.0f, footwear_->groundY(), 0.0f));
+            pipeline_.drawFloor(floorFrame, Vec2(pelvis.x, pelvis.z), 0.45f + 0.2f * std::abs(lift), kBackground);
         }
 
         if (opt.patternInspection && session.hasSaree()) {
@@ -178,6 +184,8 @@ public:
                 if (opt.showDetails && !session.details().empty()) drawDetails(session, frame, opt);
             }
         }
+
+        if (footwear_) footwearRenderer_.draw(pipeline_, frame, footwear_->drawState());
 
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_SCISSOR_TEST);
@@ -284,6 +292,8 @@ private:
     static constexpr int kBodySlot = 1;
     static constexpr int kGarmentSlot = 2;
     RenderPipeline pipeline_;
+    FootwearRenderer footwearRenderer_;
+    const FootwearSession* footwear_ = nullptr;
 };
 
 } // namespace clo3d::ui
