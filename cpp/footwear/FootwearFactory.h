@@ -23,7 +23,7 @@ struct FootwearFootBuild {
     std::vector<FootwearPart> parts;
     std::vector<FootwearStrapRange> straps;
     float heelSeatY = 0.0f, forefootTopY = 0.0f;   // world, as built: the heel's actual height is heelSeatY - groundY
-    float closedFromFraction = 0.0f;   // of the foot's length: from here forward the shell covers the foot (a low-cut vamp leaves the instep out by design)
+    float closedFromFraction = 0.0f;   // > 0: a low-cut shoe; FootwearCollision measures coverage against its collar line (the vamp line, as a fraction of the foot)
     float soleOutlineZStart = 0.0f, soleOutlineZEnd = 0.0f;   // foot-local
     FootwearPart* part(FootwearRegion r) { for (auto& p : parts) if (p.region == r) return &p; return nullptr; }
     const FootwearPart* part(FootwearRegion r) const { for (const auto& p : parts) if (p.region == r) return &p; return nullptr; }
@@ -621,8 +621,19 @@ private:
             std::vector<Vec3> control = {back};
             (void)start;
             for (const HugResult& r : rings) control.push_back(r.path[15] + r.normal[15] * (t + 0.001f));
-            const HugResult h = hugPath(control, 18 + static_cast<int>(rings.size()) * 14, over + 0.0028f, m.frame, q, 0.06f);
-            addNamedStrap(f, meshes, "back_stay", h, w * 0.8f, t, q, over + 0.002f);
+            // On the skin at the strap clearance, lifted over each ring it crosses: a ring's outer face is its thickness out, and the stay keeps 1 mm
+            // above it within a ring width of the ring's height at the back. It used to be held 9 mm off everywhere (measured 9.4-12.7 mm on the
+            // ankle-strap heel, 9.8-16.2 mm on the ankle-high Roman: the loop behind the heel stood off it).
+            std::vector<float> ringBackY;
+            for (const HugResult& r : rings) ringBackY.push_back(r.path[15].y);
+            const float reach = 0.95f * w;
+            const auto clearanceAt = [&](const Vec3& p) {
+                float lift = 0.0f;
+                for (float y : ringBackY) lift = std::max(lift, 1.0f - smooth01(0.6f * reach, 1.6f * reach, std::abs(p.y - y)));
+                return base + (t + 0.0010f) * lift;
+            };
+            const HugResult h = hugPathVarying(control, 18 + static_cast<int>(rings.size()) * 14, clearanceAt, m.frame, q, 0.06f);
+            addNamedStrap(f, meshes, "back_stay", h, w * 0.8f, t, q, base - 0.0006f);
         }
         if (s.frontLacing) {
             for (size_t i = 0; i + 1 < rings.size(); ++i) {
@@ -736,6 +747,33 @@ private:
         const float clearance = std::max(fit.instepClearance, 0.0035f);
         SurfaceGrid g;
         g.init(V + 1, P);
+        // Collar height per column. Over a low vamp the collar lies on the foot rather than in a horizontal plane, and passes from the quarter's
+        // height onto the foot gradually: a switch at the opening's centre left a 28-35 mm step on each side (test_footwear_collar_continuity).
+        // The blend runs from 60 mm behind the centre to 30 mm ahead of it, so the vamp line ahead of that is unchanged. Where the opening's
+        // reach changes, neighbouring columns' collar points bunch in plan and their heights differ: the heights are smoothed along the loop.
+        std::vector<float> collarHeight(P);
+        for (int c = 0; c < P; ++c) {
+            const Vec2 R = rimAt(rs.back() * static_cast<float>(c) / P);
+            const float psi = std::atan2(R.x - center.x, R.y - center.y);
+            const Vec2 C = center + Vec2(std::sin(psi), std::cos(psi)) * radiusAt(psi);
+            const float frontness = std::clamp(std::cos(psi), 0.0f, 1.0f);
+            const float backness = std::clamp(-std::cos(psi), 0.0f, 1.0f);
+            float yc = collarY + 0.010f * backness * backness - 0.004f * (1.0f - frontness) * (1.0f - backness);
+            if (lowVamp && C.y > center.y - 0.060f) {
+                const FootStation at = m.stationAt(std::clamp(C.y, 0.0f, m.length));
+                const float half = std::max(1e-4f, 0.5f * at.width()), t = std::min(std::abs(C.x - at.centerX()) / half, 1.0f);
+                const float onFoot = at.bottomY + (at.topY - at.bottomY) * std::sqrt(std::max(0.0f, 1.0f - t * t)) + clearance + 0.001f;
+                const float w = smooth01(center.y - 0.060f, center.y + 0.030f, C.y);
+                yc = yc + (std::min(yc, onFoot) - yc) * w;
+            }
+            collarHeight[c] = yc;
+        }
+        if (lowVamp) {
+            for (int pass = 0; pass < 6; ++pass) {
+                const std::vector<float> old = collarHeight;
+                for (int c = 0; c < P; ++c) collarHeight[c] = 0.25f * old[(c + P - 1) % P] + 0.5f * old[c] + 0.25f * old[(c + 1) % P];
+            }
+        }
         for (int c = 0; c < P; ++c) {
             const Vec2 R = rimAt(rs.back() * static_cast<float>(c) / P);
             const float yRim = footbedHeight(m, fit, R.y) - 0.001f;
@@ -743,15 +781,7 @@ private:
             const float rho = radiusAt(psi);
             const Vec2 C = center + Vec2(std::sin(psi), std::cos(psi)) * rho;
             const float frontness = std::clamp(std::cos(psi), 0.0f, 1.0f);
-            const float backness = std::clamp(-std::cos(psi), 0.0f, 1.0f);
-            float yc = collarY + 0.010f * backness * backness - 0.004f * (1.0f - frontness) * (1.0f - backness);
-            // The collar over a low vamp lies on the foot rather than in a horizontal plane.
-            if (lowVamp && C.y > center.y) {
-                const FootStation at = m.stationAt(std::min(C.y, m.length));
-                const float half = std::max(1e-4f, 0.5f * at.width()), t = std::min(std::abs(C.x - at.centerX()) / half, 1.0f);
-                const float onFoot = at.bottomY + (at.topY - at.bottomY) * std::sqrt(std::max(0.0f, 1.0f - t * t)) + clearance + 0.001f;
-                yc = std::min(yc, onFoot);
-            }
+            const float yc = collarHeight[c];
             const float e = 0.70f + 0.90f * frontness * frontness;
             for (int r = 0; r <= V; ++r) {
                 const float v = static_cast<float>(r) / static_cast<float>(V);

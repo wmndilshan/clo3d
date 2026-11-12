@@ -42,7 +42,7 @@ namespace {
 //   --heel-height MM, --flat-foot (heeled products on the unposed foot, to see the mismatch), --no-garment-contact, --no-avatar,
 //   --footwear-wireframe, --footwear-tab, --orbit YAW PITCH (degrees, absolute), --target X Z (camera target), --no-floor
 //   --garment school_uniform | school_uniform_notie, --no-fold-shading
-//   --garment boxer_shorts (GARMENT_LIBRARY_UNDERWEAR.md), --garment briefs (BRIEFS_IMPLEMENTATION_AND_VALIDATION.md)
+//   --garment boxer_shorts (GARMENT_LIBRARY_UNDERWEAR.md), --garment briefs (BRIEFS_IMPLEMENTATION_AND_VALIDATION.md), --garment boxer_briefs
 struct LaunchOptions {
     int smokeFrames = -1;
     bool waitFit = false;
@@ -59,7 +59,7 @@ struct LaunchOptions {
     int sareePattern = -1, blouseStyle = -1;       // --saree-pattern N, --blouse-style N
     bool inspect = false, attachments = false;     // --inspect (flat saree pattern), --attachments
     std::string accessory;
-    bool legacyOutfit = false, noPetticoat = false, hideSaree = false, syncOutfit = false, outfitTab = false;
+    bool legacyOutfit = false, noPetticoat = false, hideSaree = false, syncOutfit = false, outfitTab = false, collisionDiagnostics = false, noFoldShading = false, collapseStudio = false;
     std::string footwear, sock, footwearFile;
     bool footwearSimulate = false, hideLeftFoot = false, hideRightFoot = false, hideSole = false, footwearCollision = false, footwearMeasure = false, footwearWireframe = false, footwearTab = false;
     int sockStripes = -1;
@@ -243,6 +243,7 @@ int main(int argc, char** argv) {
     else if (launch.garment == "shorts") simulation.selectGarment(clo3d::GarmentKind::DenimShorts, true);
     else if (launch.garment == "boxer_shorts") simulation.selectGarment(clo3d::GarmentKind::BoxerShorts, true);
     else if (launch.garment == "briefs") simulation.selectGarment(clo3d::GarmentKind::Briefs, true);
+    else if (launch.garment == "boxer_briefs") simulation.selectGarment(clo3d::GarmentKind::BoxerBriefs, true);
     else if (launch.garment == "blouse") simulation.selectGarment(clo3d::GarmentKind::Blouse, true);
     else if (launch.garment == "school_uniform" || launch.garment == "school_uniform_notie") {
         simulation.uniformConfig().tie = launch.garment == "school_uniform";
@@ -356,8 +357,6 @@ int main(int argc, char** argv) {
         viewportRenderer.renderScene(simulation, appShell.sceneOverlayBounds(), w, h);
 
         if (launch.smokeFrames >= 0 && !(launch.waitFit && (simulation.fitting() || simulation.outfitJob().busy() || footwear.busy()))) {
-            if (++smokeFrame >= launch.smokeFrames) {
-        if (launch.smokeFrames >= 0 && !(launch.waitFit && (simulation.fitting() || simulation.outfitJob().busy()))) {
             ++smokeFrame;
             if (!launch.screenshot.empty() && std::find(launch.captureFrames.begin(), launch.captureFrames.end(), smokeFrame) != launch.captureFrames.end()) {
                 std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 3);

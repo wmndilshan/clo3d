@@ -310,7 +310,7 @@ void AppShell::renderCharacterStudio(SimulationSession& session) {
         }
         if (ImGui::BeginTabItem("Garment")) {
             const GarmentKind kinds[] = {GarmentKind::SetInSleeveTee, GarmentKind::FittedTee, GarmentKind::Blouse, GarmentKind::SareeBlouse,
-                                         GarmentKind::SareeOutfit, GarmentKind::Jeans, GarmentKind::DenimShorts, GarmentKind::BoxerShorts, GarmentKind::Briefs, GarmentKind::RevisedSkirt,
+                                         GarmentKind::SareeOutfit, GarmentKind::Jeans, GarmentKind::DenimShorts, GarmentKind::BoxerShorts, GarmentKind::Briefs, GarmentKind::BoxerBriefs, GarmentKind::RevisedSkirt,
                                          GarmentKind::Skirt, GarmentKind::SchoolUniform, GarmentKind::LegacyShell};
             for (GarmentKind k : kinds) {
                 if (ImGui::RadioButton(garmentKindName(k), session.garmentKind() == k)) {

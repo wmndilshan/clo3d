@@ -95,3 +95,30 @@ Reusable findings:
   - so a 2–4× warp/weft ratio is not a predictable lever.
   - The design in the section above remains the proposal for when measured anisotropic data exists.
 - **Limitation found:** with this solver and the estimated presets, a negative-ease garment has no stretch reserve for the motion. The briefs are therefore fitted with small positive hip ease. A true negative-ease elastane knit is not represented.
+
+## 2026-11-11: shared placement for derived blocks
+
+Both extractions are bit-identical for the existing garments (fingerprints in BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md):
+
+- **`TrouserGarments::arrangements(L, style, block)`** returns the five trouser panel arrangements. A leg mapping covers its whole pattern frame, so derived blocks can reuse it with their own panel outlines. The boxer briefs use it: trouser panels with the crotch corner cut for a gusset.
+- **`BriefsGarments::Placement`** holds the briefs body placement, `legOpening` and `toFitPoseLeg`. It was used by the superseded boxer briefs tube.
+
+**Lesson recorded:** a garment part sewn to a diagonal opening must be shaped to the body below the opening. A straight-topped tube hung from the briefs leg opening could not fit the thigh.
+
+## 2026-11-12: gusset outline as a pattern option
+
+`BoxerBriefsBlock::gussetTipWidth` is an experimental pattern option (default 0, off):
+
+- It splits each leg panel's straight gusset cut into two sewn edges (edge 432 for the short end piece, 431 for the side) without changing the panel outline.
+- The gusset becomes a hexagon whose ends are each two collinear sewn edges (451–454), so the crotch seam ends at the middle of a gusset end.
+- With the option off, the build is bit-identical to before (fingerprint `c47af73500963583`). The shared trouser placement (`TrouserGarments::arrangements`) was not changed.
+- The option was measured and rejected (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 6). It is kept as a reproducible experiment.
+
+## 2026-11-12 (latest): boxer briefs centre waist extension
+
+`BoxerBriefsBlock::centreFrontExtension` / `centreBackExtension` (default 1.5 / 2.5 cm) raise the leg panels' waist edge toward the centre, beyond the trouser block's centre-back raise:
+
+- **Waistband:** `BoxerBriefsPatternGenerator::waistband` now takes the block and sizes its four lower segments from `BoxerBriefsBlock::waistEdgeLength`, so the waist seams stay matched.
+- **Shared code:** the shared trouser block and placement (`TrouserGarments::arrangements`) are unchanged. They place the raised pattern region above the waist line, and the band is placed and bound as before. The added panel length therefore becomes centre-path length rather than moving the waistband.
+- **Previous construction:** with both extensions 0, the build is bit-identical to it (`c47af73500963583`).
+- **Gap this exposes:** the trouser block gives the centre no rise beyond a fixed centre-back raise. For close-fitting garments, the crotch length must be checked against the body (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 10). The jeans, shorts and boxer shorts were not changed.

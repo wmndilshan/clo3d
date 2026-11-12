@@ -1,7 +1,7 @@
 // Jeans, denim shorts and blouse under all 11 ZD_ECN motions in the production configuration (SMPL pose correctives,
 // overlap-aware collider, per-garment settings as in the desktop app), every metric measured every frame.
 //
-// usage: test_new_garment_motion_cloth <jeans|shorts|blouse|boxer_shorts|briefs> [strain-panels [clip]] [key=value ...]
+// usage: test_new_garment_motion_cloth <jeans|shorts|blouse|boxer_shorts|briefs|boxer_briefs> [strain-panels [clip]] [key=value ...]
 // strain-panels (diagnostic, not registered): at each run's worst stretch-p95 frame, the stretch p95 per pattern panel
 // and the worst edges' panel and pattern position (METRIC strain_panels / STRAIN_EDGE). Optional clip filter.
 //
@@ -13,6 +13,7 @@
 #include "fitting/BlouseGarments.h"
 #include "fitting/TrouserGarments.h"
 #include "fitting/BriefsGarments.h"
+#include "fitting/BoxerBriefsGarments.h"
 #include <map>
 
 #ifndef CLO3D_ASSET_DIR
@@ -41,6 +42,7 @@ int main(int argc, char** argv) {
     aPose.holdClipPose(MotionController::kAPoseClip);
     AvatarGarment g;
     std::vector<KnownLimitation> known;
+    bool skipFitStretchGate = false;   // boxer_briefs diagnostic only (skipFitStretchGate=1): motion of a style that fails the fit gate
     if (garment == "jeans") {
         g = TrouserGarments::jeans(body.landmarks);
         // Stretch p95 at 8 substeps: Squat 20.6%, Spin 20.8% (both at the deepest hip flexion), Dance step 33.3%,
@@ -105,6 +107,23 @@ int main(int argc, char** argv) {
         // body, max depth 4.2 mm (the depth limit stays gated), at the leg openings during the turn; every other clip and
         // metric within Limits{}. Waives ONLY the penetration fraction, ONLY Spin: NOT a strict pass.
         known = {{"Spin", false, true}};
+    } else if (garment == "boxer_briefs") {
+        // Boxer briefs (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md), default style. Diagnostic overrides of the centre waist
+        // extension (key=value; not used by the registered test). No known limitations: every limit is gated.
+        BoxerBriefsStyle st = BoxerBriefsStyle::boxerBriefs();
+        for (int a = 2; a < argc; ++a) {
+            const std::string kv = argv[a];
+            const size_t eq = kv.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string key = kv.substr(0, eq);
+            const float v = std::stof(kv.substr(eq + 1));
+            if (key == "skipFitStretchGate") { skipFitStretchGate = v != 0.0f; std::printf("DIAGNOSTIC fitted-stretch gate not applied (comparison run, not a validation)\n"); continue; }
+            if (key == "centreFrontExtension") st.centreFrontExtension = v;
+            else if (key == "centreBackExtension") st.centreBackExtension = v;
+            else { std::printf("unknown style key %s\n", key.c_str()); return 2; }
+            std::printf("STYLE %s=%.4f\n", key.c_str(), v);
+        }
+        g = BoxerBriefsGarments::build(body.landmarks, st);
     } else {
         std::printf("unknown garment %s\n", garment.c_str());
         return 2;
@@ -124,7 +143,7 @@ int main(int argc, char** argv) {
     // it: girth -15% -> 22.9%, girth -25% -> 39.0%, rise -15% -> 30.6%. PROVISIONAL engineering limit, not a calibrated
     // material limit (BRIEFS_IMPLEMENTATION_AND_VALIDATION.md).
     const float fitStretchGate = garment == "briefs" ? 0.15f : 0.10f;
-    CLO3D_CHECK(fit.finite && fit.maxSeamGap < 0.004f && fit.penetration.penetrating == 0 && fit.strain.p95 < fitStretchGate);
+    CLO3D_CHECK(fit.finite && fit.maxSeamGap < 0.004f && fit.penetration.penetrating == 0 && (fit.strain.p95 < fitStretchGate || skipFitStretchGate));
 
     const Limits limits;
     int failures = 0;

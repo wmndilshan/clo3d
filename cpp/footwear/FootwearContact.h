@@ -104,19 +104,23 @@ public:
         return true;
     }
     bool closedProduct() const { return closed_; }
+    // What a sock inside the shoe is kept within: the shoe's walls. Not the collar binding: it is a closed tube around the opening, double-sided, so
+    // its nearest-surface normal says nothing about the shoe's inside. A sock particle at the opening, nearest to the binding, was projected along
+    // that normal into or across the tube on the first substep (958 of 993 sock/shoe crossing pairs, school shoe, ankle sock, Walk; 0 at fit).
+    static bool isShellWall(FootwearRegion r) { return r == FootwearRegion::Upper || r == FootwearRegion::ToeCap || r == FootwearRegion::HeelCounter; }
     void build(const FootwearFootBuild& f) {
         closed_ = f.part(FootwearRegion::HeelCounter) != nullptr;
         const auto outer = [this](FootwearRegion r) { return isOuter(r); };
         hasOuter_ = buildOne(outer_, outerMesh_, f, outer);
         hasBed_ = buildOne(bed_, bedMesh_, f, [](FootwearRegion r) { return r == FootwearRegion::Footbed; });
-        hasShell_ = f.part(FootwearRegion::HeelCounter) != nullptr && buildOne(shell_, shellMesh_, f, FootwearCollision::isClosedShell);
+        hasShell_ = f.part(FootwearRegion::HeelCounter) != nullptr && buildOne(shell_, shellMesh_, f, isShellWall);
     }
     // Takes the current pose. The surfaces interpolate from the previous one inside a frame, as the body collider does.
     void update(const FootwearFootBuild& f) {
         const auto outer = [this](FootwearRegion r) { return isOuter(r); };
         refit(outer_, hasOuter_, f, outer);
         refit(bed_, hasBed_, f, [](FootwearRegion r) { return r == FootwearRegion::Footbed; });
-        refit(shell_, hasShell_, f, FootwearCollision::isClosedShell);
+        refit(shell_, hasShell_, f, isShellWall);
         lo_ = Vec3(1e9f); hi_ = Vec3(-1e9f);
         for (const FootwearPart& p : f.parts) for (const Vec3& v : p.posed.vertices) { lo_ = glm::min(lo_, v); hi_ = glm::max(hi_, v); }
     }

@@ -22,6 +22,7 @@ struct FootwearFootMetrics {
     float soleRemaining = 1e9f;     // smallest distance from a foot vertex to the ground side of the sole: below 0 means out through the bottom
     size_t footOutsideShell = 0;    // closed shoes: foot vertices below the collar found outside the upper
     float footOutsideDepth = 0.0f;
+    uint32_t footOutsideVertex = 0;  // body vertex of the deepest one (where on the foot)
     float toePostInside = 0.0f;     // depth of the toe post in the fused toes (expected: SMPL has no toe gap)
     float soleMinY = 0.0f;          // lowest posed sole vertex, world
     float footMinY = 0.0f;          // lowest posed foot vertex, world (bare-foot reference)
@@ -96,11 +97,25 @@ public:
         }
         q.leg.build(bindBody, keep);
         q.foot = FootMeasurer::footVertexIndices(rig, m);
-        if (f.closedFromFraction > 0.0f) {
-            // Along the foot in the flat bind pose, as a fraction of its length.
+        if (f.part(FootwearRegion::HeelCounter) && f.part(FootwearRegion::Collar)) {
+            // A closed shoe covers the foot below its collar line only: above it (the instep of a low-cut shoe, the heel above a low counter) the foot
+            // is open by design. A foot vertex is covered when it is more than 5 mm below the collar line at the collar point nearest to it in plan
+            // (bind pose, foot-local). History (2026-11-10): the first version covered, for low-cut shoes only, the foot ahead of the vamp line; that
+            // left the heel counters of the pumps and the Mary Jane unchecked, and for every other shoe the only cut was 5 mm below the ankle joint,
+            // above a low collar: the loafer's "foot outside" in Moonwalk and Toe stand (10.9 / 9.7 mm) was a vertex 11 mm above its collar.
             const FootMeasurements flat = FootMeasurer::measure(bindBody, rig, f.side);
             q.coveredByShell.assign(bindBody.vertices.size(), 0);
-            for (uint32_t v : q.foot) q.coveredByShell[v] = flat.frame.toLocal(bindBody.vertices[v]).z > f.closedFromFraction * flat.length ? 1 : 0;
+            std::vector<Vec3> collar;
+            if (const FootwearPart* c = f.part(FootwearRegion::Collar)) for (const Vec3& p : c->bind.vertices) collar.push_back(flat.frame.toLocal(p));
+            for (uint32_t v : q.foot) {
+                const Vec3 l = flat.frame.toLocal(bindBody.vertices[v]);
+                float best = 1e9f, lineY = -1e9f;
+                for (const Vec3& p : collar) {
+                    const float d = (p.x - l.x) * (p.x - l.x) + (p.z - l.z) * (p.z - l.z);
+                    if (d < best - 1e-8f) { best = d; lineY = p.y; } else if (d < best + 1e-8f) lineY = std::max(lineY, p.y);
+                }
+                q.coveredByShell[v] = !collar.empty() && l.y < lineY - 0.005f ? 1 : 0;
+            }
         }
         GarmentMesh sole = combined(f, [](FootwearRegion r) { return r == FootwearRegion::Footbed; }, false);
         q.sole.build(sole);
@@ -160,7 +175,7 @@ public:
                 // number over shell + footbed (about 1 inside, about 0 outside, in between under the opening).
                 if (u.found && u.signedDistance > 0.0f && windingNumber(v, q) < 0.25f) {
                     ++out.footOutsideShell;
-                    out.footOutsideDepth = std::max(out.footOutsideDepth, u.signedDistance);
+                    if (u.signedDistance > out.footOutsideDepth) { out.footOutsideDepth = u.signedDistance; out.footOutsideVertex = i; }
                 }
             }
         }

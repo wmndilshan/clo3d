@@ -178,7 +178,7 @@ public:
         return s[0] + s[1] + s[2];
     }
 
-private:
+public:   // panel builders, also used by BoxerBriefsPatternGenerator
     static std::shared_ptr<Curve2D> curve(const std::vector<Vec2>& c) {
         if (c.size() == 2) return std::make_shared<LineSegment2D>(c[0], c[1]);
         return std::make_shared<PolylineCurve2D>(c);

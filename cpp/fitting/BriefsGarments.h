@@ -24,6 +24,7 @@
 #include "../pattern/BriefsPatternGenerator.h"
 #include "FabricPresets.h"
 #include <array>
+#include <functional>
 
 namespace clo3d {
 
@@ -142,10 +143,24 @@ public:
         return b;
     }
 
-    static AvatarGarment build(const BodyLandmarks& L, const BriefsStyle& st, float spacing = 0.025f) {
-        AvatarGarment g;
-        const BriefsBlock b = block(L, st, spacing);
-        g.pattern = BriefsPatternGenerator::generate(b);
+    // Placement of the briefs body (front, back, gusset) and of points along its leg openings, shared with the boxer briefs
+    // (BoxerBriefsGarments.h). Bind-pose positions; toFitPose turns points below the hip into the trouser fitting pose.
+    struct Placement {
+        float Sp = 0.0f, crotchY = 0.0f;
+        std::function<Vec3(const Vec2&)> front, back, gusset;       // pattern point of that panel -> bind-pose point
+        std::function<Vec3(const Vec3&)> toFitPose, trunkOutward, legOutward;
+        // As toFitPose, but for a point of the leg on the wearer's side `side`, whose turn with the thigh is at least `minLateral`
+        // (toFitPose fades it out near the midline, right for the gusset but not for a leg panel's inner side). Not used by the briefs.
+        std::function<Vec3(const Vec3&, float side, float minLateral)> toFitPoseLeg;
+        // Leg opening of the wearer's side (+1 left, -1 right) at arc position x from the side seam (front leg curve, gusset side,
+        // back leg curve; x in [0, loopLength]), offset `offset` outward from the opening in its panel's pattern plane. Bind pose.
+        std::function<Vec3(float side, float x, float offset)> legOpening;
+        float loopFront = 0.0f, loopGusset = 0.0f, loopBack = 0.0f;
+        float loopLength() const { return loopFront + loopGusset + loopBack; }
+    };
+
+    static Placement placement(const BodyLandmarks& L, const BriefsStyle& st, const BriefsBlock& b) {
+        Placement out;
         const float waistY = L.waistBandY - st.waistDrop;
         const GirthProfile& T = L.trunk;
         const GirthProfile& G = L.leftLeg;
@@ -153,6 +168,8 @@ public:
         const CentrePath path = centrePath(L, waistY, clr);
         const float Sp = b.frontLength + b.gussetLength + b.backLength;
         const float scale = path.total / Sp;
+        out.Sp = Sp;
+        out.crotchY = crotchY;
 
         constexpr float kSuper = 2.5f;   // trunk sections as superellipses (TrouserGarments)
         auto superQuarter = [=](float a, float c, float f) {
@@ -196,7 +213,7 @@ public:
         const float abduction = ProceduralClipLibrary::kTrouserFitAbduction;
         const Vec3 hip = L.leftHip;
         const float wTop = hip.y, wBottom = crotchY - 0.04f;
-        auto toFitPose = [=](const Vec3& p) {
+        out.toFitPose = [=](const Vec3& p) {
             const float side = p.x < 0.0f ? -1.0f : 1.0f;
             const float wy = smooth((wTop - p.y) / (wTop - wBottom));
             const float wx = smooth((std::abs(p.x) - 0.02f) / 0.05f);
@@ -204,34 +221,29 @@ public:
             const float dx = p.x - side * hip.x, dy = p.y - hip.y;
             return Vec3(side * hip.x + std::cos(ang) * dx - std::sin(ang) * dy, hip.y + std::sin(ang) * dx + std::cos(ang) * dy, p.z);
         };
-        auto trunkOutward = [=, &T](const Vec3& x) {
+        out.toFitPoseLeg = [=](const Vec3& p, float side, float minLateral) {
+            const float wy = smooth((wTop - p.y) / (wTop - wBottom));
+            const float wx = std::max(smooth((std::abs(p.x) - 0.02f) / 0.05f), std::clamp(minLateral, 0.0f, 1.0f));
+            const float ang = side * abduction * wy * wx;
+            const float dx = p.x - side * hip.x, dy = p.y - hip.y;
+            return Vec3(side * hip.x + std::cos(ang) * dx - std::sin(ang) * dy, hip.y + std::sin(ang) * dx + std::cos(ang) * dy, p.z);
+        };
+        out.trunkOutward = [=, &T](const Vec3& x) {
             if (x.y < crotchY + 0.03f) return Vec3(0.0f, -1.0f, 0.0f);
             return Vec3(x.x, 0.0f, x.z - T.sample(T.cz, std::clamp(x.y, crotchY + 0.01f, T.topY)));
         };
         // Pattern-space placement of each body panel (front, back, gusset), before the fitting-pose rotation.
-        auto frontPlace = [=](const Vec2& q) { return wrap(-q.y, q.x); };
-        auto backPlace = [=](const Vec2& q) { return wrap(Sp + q.y, -q.x); };
-        auto gussetPlace = [=](const Vec2& q) { return wrap(b.frontLength - q.y, q.x); };
-
-        PanelArrangement front, back, gus, band, bindL, bindR;
-        front.mapping = [=](const Vec2& q) { return toFitPose(frontPlace(q)); };
-        back.mapping = [=](const Vec2& q) { return toFitPose(backPlace(q)); };
-        gus.mapping = [=](const Vec2& q) { return toFitPose(gussetPlace(q)); };
-        front.outwardHint = back.outwardHint = gus.outwardHint = band.outwardHint = trunkOutward;
-        {
-            const float x1 = b.waistEdgeLength(true), wf0 = b.sideWidth(true, 0.0f), wb0 = b.sideWidth(false, 0.0f);
-            band.mapping = [=](const Vec2& q) {
-                if (q.x <= x1) return toFitPose(frontPlace(Vec2(wf0 - q.x, q.y)));
-                return toFitPose(backPlace(Vec2(wb0 - (q.x - x1), q.y)));
-            };
-        }
-        // Leg bindings: lower edge from the side seam along the front leg curve, the gusset side and the back leg curve.
+        out.front = [=](const Vec2& q) { return wrap(-q.y, q.x); };
+        out.back = [=](const Vec2& q) { return wrap(Sp + q.y, -q.x); };
+        out.gusset = [=](const Vec2& q) { return wrap(b.frontLength - q.y, q.x); };
+        // Leg openings: from the side seam along the front leg curve, the gusset side and the back leg curve.
         {
             const std::vector<Vec2> legF = BriefsPatternGenerator::legCurvePoints(b, true);    // crotch -> side (+x)
             const std::vector<Vec2> legB = BriefsPatternGenerator::legCurvePoints(b, false);   // crotch -> side (+x)
             const std::vector<Vec2> gSide = BriefsPatternGenerator::gussetSidePoints(b);       // back -> front (+x)
             const auto seg = BriefsPatternGenerator::bindingSegments(b);
             const float lf = seg[0], lg = seg[1], lb = seg[2];
+            out.loopFront = lf; out.loopGusset = lg; out.loopBack = lb;
             // Point and outward normal (outline is counter-clockwise: outward = right of the tangent) at arc fraction t.
             auto along = [](const std::vector<Vec2>& c, float t, Vec2& n) {
                 const float total = BriefsPatternGenerator::polylineLength(c);
@@ -248,37 +260,64 @@ public:
                 n = Vec2(0.0f, -1.0f);
                 return c.back();
             };
-            // Near the side seam both ends of the binding are offset straight down (the side seam's direction in both panels),
-            // so its two short ends coincide in the placement and the closure seam pairs top to top.
+            // Near the side seam both ends of the opening are offset straight down (the side seam's direction in both panels),
+            // so a panel sewn around it has its two short ends coincide in the placement and its closure seam pairs top to top.
             const float x3 = lf + lg + lb;
             auto endBlend = [=](const Vec2& n, float x) {
                 const float w = std::clamp(std::min(x, x3 - x) / 0.04f, 0.0f, 1.0f);
                 const Vec2 m = n * w + Vec2(0.0f, -1.0f) * (1.0f - w);
                 return m / std::max(1e-6f, glm::length(m));
             };
-            auto bindingMap = [=](float side) {
-                return [=](const Vec2& q) {
-                    Vec2 n;
-                    if (q.x <= lf) {          // front leg curve, side seam -> crotch
-                        Vec2 p = along(legF, 1.0f - q.x / lf, n);
-                        p += endBlend(n, q.x) * q.y;
-                        return toFitPose(frontPlace(Vec2(side * p.x, p.y)));       // front: +x is the wearer's left
-                    }
-                    if (q.x <= lf + lg) {     // gusset side, front -> back
-                        Vec2 p = along(gSide, 1.0f - (q.x - lf) / lg, n);
-                        p += n * q.y;
-                        return toFitPose(gussetPlace(Vec2(side * p.x, p.y)));
-                    }
-                    Vec2 p = along(legB, (q.x - lf - lg) / lb, n);                 // back leg curve, crotch -> side
-                    p += endBlend(n, q.x) * q.y;
-                    return toFitPose(backPlace(Vec2(-side * p.x, p.y)));           // back: +x is the wearer's right
-                };
+            const auto frontPlace = out.front, backPlace = out.back, gussetPlace = out.gusset;
+            out.legOpening = [=](float side, float x, float offset) {
+                Vec2 n;
+                if (x <= lf) {          // front leg curve, side seam -> crotch
+                    Vec2 p = along(legF, 1.0f - x / lf, n);
+                    p += endBlend(n, x) * offset;
+                    return frontPlace(Vec2(side * p.x, p.y));       // front: +x is the wearer's left
+                }
+                if (x <= lf + lg) {     // gusset side, front -> back
+                    Vec2 p = along(gSide, 1.0f - (x - lf) / lg, n);
+                    p += n * offset;
+                    return gussetPlace(Vec2(side * p.x, p.y));
+                }
+                Vec2 p = along(legB, (x - lf - lg) / lb, n);                 // back leg curve, crotch -> side
+                p += endBlend(n, x) * offset;
+                return backPlace(Vec2(-side * p.x, p.y));           // back: +x is the wearer's right
             };
-            bindL.mapping = bindingMap(1.0f);
-            bindR.mapping = bindingMap(-1.0f);
             const float cxL = G.sample(G.cx, G.topY), czL = G.sample(G.cz, G.topY);
-            auto legOutward = [=](const Vec3& x) { return Vec3(x.x - (x.x < 0.0f ? -cxL : cxL), 0.0f, x.z - czL); };
-            bindL.outwardHint = bindR.outwardHint = legOutward;
+            out.legOutward = [=](const Vec3& x) { return Vec3(x.x - (x.x < 0.0f ? -cxL : cxL), 0.0f, x.z - czL); };
+        }
+        return out;
+    }
+
+    static AvatarGarment build(const BodyLandmarks& L, const BriefsStyle& st, float spacing = 0.025f) {
+        AvatarGarment g;
+        const BriefsBlock b = block(L, st, spacing);
+        g.pattern = BriefsPatternGenerator::generate(b);
+        const float crotchY = L.crotchY;
+        const Placement pl = placement(L, st, b);
+        const auto toFitPose = pl.toFitPose;
+        const auto frontPlace = pl.front, backPlace = pl.back, gussetPlace = pl.gusset;
+
+        PanelArrangement front, back, gus, band, bindL, bindR;
+        front.mapping = [=](const Vec2& q) { return toFitPose(frontPlace(q)); };
+        back.mapping = [=](const Vec2& q) { return toFitPose(backPlace(q)); };
+        gus.mapping = [=](const Vec2& q) { return toFitPose(gussetPlace(q)); };
+        front.outwardHint = back.outwardHint = gus.outwardHint = band.outwardHint = pl.trunkOutward;
+        {
+            const float x1 = b.waistEdgeLength(true), wf0 = b.sideWidth(true, 0.0f), wb0 = b.sideWidth(false, 0.0f);
+            band.mapping = [=](const Vec2& q) {
+                if (q.x <= x1) return toFitPose(frontPlace(Vec2(wf0 - q.x, q.y)));
+                return toFitPose(backPlace(Vec2(wb0 - (q.x - x1), q.y)));
+            };
+        }
+        // Leg bindings: lower edge = the leg opening from the side seam; the binding continues its panel beyond the opening.
+        {
+            const auto opening = pl.legOpening;
+            bindL.mapping = [=](const Vec2& q) { return toFitPose(opening(1.0f, q.x, q.y)); };
+            bindR.mapping = [=](const Vec2& q) { return toFitPose(opening(-1.0f, q.x, q.y)); };
+            bindL.outwardHint = bindR.outwardHint = pl.legOutward;
         }
         // Panel order matches BriefsPatternGenerator::generate.
         g.sewn = SewnGarmentBuilder::build(g.pattern, {front, back, gus, band, bindL, bindR}, spacing);

@@ -40,3 +40,35 @@ So the gated test passes.
 | Briefs | Interactive (reported) | 6 / 11 | — | 34.5% / 34.2% (Jump) |
 
 Per-clip values: BRIEFS_IMPLEMENTATION_AND_VALIDATION.md, section 6.
+
+## 2026-11-11: boxer briefs
+
+**Not motion-tested.** The fit stretch gate is not met (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md). No row.
+
+## 2026-11-12: boxer briefs
+
+**Still not motion-tested.** The blunt-tipped gusset experiment did not bring the fit under the 10% gate (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 6), so the 11-clip matrix was not run. No row.
+
+## 2026-11-12 (later): boxer briefs
+
+Still not motion-tested: crotch-curve reshaping did not bring the fit under the 10% gate.
+
+## 2026-11-12: boxer briefs
+
+Still not motion-tested. The asymmetry audit found no construction defect, and no adopted sizing change meets the fit gate, so motion was not permitted.
+
+## 2026-11-12: boxer briefs, gusset-width experiment
+
+Still not motion-tested. No gusset-width candidate meets the fit gate, so motion was not permitted.
+
+## 2026-11-12 (latest): boxer briefs, first motion run
+
+The boxer briefs fit passes since the centre waist extension (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 10), so motion was run. CTest: `test_boxer_briefs_motion_cloth`.
+
+| Garment | Mode | Clips within all limits | Worst stretch p95, flat-pattern / fitted-state | Other limits |
+|---|---|---|---|---|
+| Boxer briefs | Accurate (gated) | **0 / 11**: stretch above 20% in every clip, no waiver | 21.6–28.0% (Pop hits / Spin) / 20.4–27.7% | Spin penetrating 39 / 1090 (3.6%, limit 2%), depth ≤ 7.9 mm, seam gap ≤ 9.9 mm |
+| Boxer briefs | Interactive (reported) | 0 / 11 | 22.1–34.7% / 21.5–34.7% | Spin 42 / 1090 penetrating, seam gap ≤ 13.5 mm |
+
+- **Comparison:** the previous construction (extension 0, fit failing, compared with `skipFitStretchGate`) is worse in every Accurate clip: 24.1–29.5%.
+- **Status:** motion-tested, **not motion-validated**.

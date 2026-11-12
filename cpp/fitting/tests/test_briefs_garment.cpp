@@ -221,6 +221,14 @@ int main(int argc, char** argv) {
             diff = std::max(diff, glm::length(again.sewn.placedMesh.vertices[i] - g.sewn.placedMesh.vertices[i]));
         std::printf("determinism: max placed-vertex difference %.3g m\n", diff);
         CLO3D_CHECK(diff == 0.0f);
+        // Fingerprint of the built garment (FNV-1a over flat and placed vertices, placed normals, indices and sewing pairs): identical
+        // across refactors of the construction code that must not change the briefs.
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](const void* p, size_t n) { const auto* c = static_cast<const unsigned char*>(p); for (size_t i = 0; i < n; ++i) { h ^= c[i]; h *= 1099511628211ull; } };
+        for (const auto* m : {&g.sewn.flatMesh, &g.sewn.placedMesh}) { mix(m->vertices.data(), m->vertices.size() * sizeof(Vec3)); mix(m->indices.data(), m->indices.size() * sizeof(uint32_t)); }
+        mix(g.sewn.placedMesh.normals.data(), g.sewn.placedMesh.normals.size() * sizeof(Vec3));
+        for (const auto& sp : g.sewn.sewing) { mix(&sp.a, sizeof(sp.a)); mix(&sp.b, sizeof(sp.b)); mix(&sp.seam, sizeof(sp.seam)); }
+        std::printf("METRIC briefs_fingerprint fnv1a=%016llx\n", static_cast<unsigned long long>(h));
     }
     struct Variant { const char* tag; BriefsStyle st; };
     std::vector<Variant> variants;

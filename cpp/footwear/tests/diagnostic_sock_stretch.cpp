@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
     auto ease2 = [](SockFit& f) { f.ease += 0.02f; f.cuffEase += 0.02f; };
     auto ease4 = [](SockFit& f) { f.ease += 0.04f; f.cuffEase += 0.04f; };
     auto frictionless = [](ClothSimSettings& s) { s.friction = 0.0f; };
-    const std::vector<Trial> trials = {
+    std::vector<Trial> trials = {
         {"base", nullptr},
         {"radius_x0.5", nullptr, 0.004f, 0.008f},
         {"r0.5_ease2", ease2, 0.004f, 0.008f},
@@ -53,8 +53,17 @@ int main(int argc, char** argv) {
         {"ease4_frict0", ease4, 0.008f, 0.016f, frictionless},
         {"r0.5_e4_frict0", ease4, 0.004f, 0.008f, frictionless},
     };
+    // "production": the style's own fit (SockFit::forStyle) and the production retention radii (computeRetention defaults), then one change each.
+    const bool production = argc > 3 && std::string(argv[3]) == "production";
+    if (production) {
+        trials = {
+            {"production", nullptr, 0.004f, 0.008f},
+            {"prod_leg_ease+1", [](SockFit& f) { f.ease += 0.01f; }, 0.004f, 0.008f},
+            {"prod_cuff_ease+1", [](SockFit& f) { f.cuffEase += 0.01f; }, 0.004f, 0.008f},
+        };
+    }
     for (const Trial& t : trials) {
-        SockFit fit;
+        SockFit fit = production ? SockFit::forStyle(style) : SockFit{};
         if (t.fit) t.fit(fit);
         SockDesign design;
         auto sock = std::make_shared<SockBuild>(SockGarments::build(style, fit, design, body.renderMesh, body.rig));

@@ -70,6 +70,8 @@ Documents are kept where they were written, and historical reports are retained 
 - [engineering/GARMENT_LIBRARY_MOTION_MATRIX.md](engineering/GARMENT_LIBRARY_MOTION_MATRIX.md)
 - [engineering/GARMENT_LIBRARY_LAYERED_OUTFITS.md](engineering/GARMENT_LIBRARY_LAYERED_OUTFITS.md)
 - [engineering/GARMENT_LIBRARY_UNDERWEAR.md](engineering/GARMENT_LIBRARY_UNDERWEAR.md)
+- [engineering/POST_MERGE_BASELINE_2026-11-11.md](engineering/POST_MERGE_BASELINE_2026-11-11.md): post-merge verification baseline (HEAD b3732fc + main.cpp fix)
+- [engineering/BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md](engineering/BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md): boxer briefs, trouser-style with a crotch gusset (fit-approved since the 2026-11-12 centre waist extension; the motion test fails on stretch)
 - [engineering/BRIEFS_IMPLEMENTATION_AND_VALIDATION.md](engineering/BRIEFS_IMPLEMENTATION_AND_VALIDATION.md): briefs (dedicated block with gusset), close-fit stretch decision (2026-11-10)
 - [engineering/GARMENT_BODY_FRICTION_ROLLOUT.md](engineering/GARMENT_BODY_FRICTION_ROLLOUT.md)
 - [engineering/SAREE_BLOUSE_TRUE_CROSSING_ANALYSIS.md](engineering/SAREE_BLOUSE_TRUE_CROSSING_ANALYSIS.md)
