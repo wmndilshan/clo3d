@@ -150,3 +150,149 @@ The saree outfit loader itself was not run against these files; it is documented
 6. **Transparent surfaces** (lenses, crystal, gem) are not renderable. Nothing has been rendered or visually reviewed.
 7. **Template asymmetry.** Up to 5.4 mm left/right on the head; wrist 161 vs 167 mm. Fits differ slightly by side.
 8. **Bracelets, earrings and beanie** were not built.
+
+---
+
+# Second session (2026-11-12)
+Sections 1–7 above are the first-session record and are kept as written. Where this session supersedes one of their statements, the superseded statement is listed in §14.
+
+Workspace at the start of this session: branch `feature/accessories-subsystem` at `bab7e37`. That is the user's commit of the first-session files, pushed at the user's request. This session made no commit, push, merge, rebase, reset, stash or clean. Its changes are uncommitted in the worktree. `D:\clo3d`, `D:\clo3d-footwear-worktree` and `D:\clo3d-footwear-integ3` were not touched.
+
+## 8. Visual review
+**Tool:** the accessory-local software rasteriser (`tests/accessory_preview.cpp`; Architecture §12.5). The desktop renderer was not used: using it would need changes to shared application code, and the baseline desktop app does not compile (§9).
+
+**Evidence:** 62 PNG images, 640 × 640, in `docs/engineering/images/accessories/`. Fixed cameras and scales per product; bind pose; plus one upper-body and one head frame per clip at 40 % of each of the 11 clips, with all five original products worn.
+
+**What a "visually reviewed" item means here:** I inspected the image myself for the item listed. It is shape, placement and contact in a preview shading model, **not** final appearance in the desktop renderer.
+
+| Product | Reviewed | Found, then fixed | Still visible / not reviewable |
+|---|---|---|---|
+| Spectacles | Front (symmetry, lens openings, bridge, nose pads), side, top, temple rest on the ear (close-up with landmark markers) | Temple drop splayed off the back of the head → `templeHug` | Lenses not shown (transparency; inspection view only) |
+| Wristwatch | Case, bezel, dial, markers, hands, crown, lugs (top); strap loop along the forearm (continuity, buckle); both wrists; square case | V-kinks where the strap left the lugs → lead-out + tensioned strap (convex hull) | Strap loop is still visibly faceted; crystal not shown |
+| Ring (plain, signet, stone set) | Top, side, bore (inner circle) | The gem was drawn opaque despite a transparent material → no longer drawn | Gem appears in the inspection colour only |
+| Necklace | Front, side, top, beaded variant; motion frames | — | Chain flung up the neck at 40 % of Jump (matches the measured exceedance) |
+| Cap | Front, side, back, top; motion frames | Sweatband came out through the crown → rebuilt to follow the scalp. Brim root near the forehead → raised | Scalp shows through the back of the crown in Dance turn (matches the measured sweatband exceedance) |
+| Bangle | Front, top, along the arm; stacked with the watch on the same wrist | — | Visibly roomy (85 mm opening; §11) |
+| Combined head | Spectacles + cap + necklace: front, left, ear close-up | — | Temples pass under the cap edge with clearance |
+
+## 9. Full project regression
+**Configure** (fresh, `build-full`, isolated hook, dependency copy): exit 0.
+
+**Build** (`cmake --build build-full -j 6 -- -k`): exit **2**. Every target except `clo3d_desktop` built. `apps/desktop/src/main.cpp` in the committed baseline does not compile:
+
+- `LaunchOptions` has no members `collisionDiagnostics`, `noFoldShading` or `collapseStudio`;
+- the file ends with `expected '}' at end of input`.
+
+This is a **base-source build limitation**. It is unrelated to accessories, and the shared file was not modified.
+
+**Full CTest** (`ctest --test-dir build-full -E test_backend_client_live_server --timeout 6000 -j 3`): exit **8**.
+
+| | |
+|---|---|
+| Registered tests | 107 |
+| Excluded | 1 (`test_backend_client_live_server`, registered DISABLED) |
+| Passed | **104 / 106** |
+| Not Run | `desktop_smoke`, `desktop_footwear_smoke` — no executable, because of the `main.cpp` failure |
+| Wall time | 9,618 s (inflated: accessory work ran concurrently) |
+
+This run used accessory sources from part-way through the session, before the final strap and layering edits. The final accessory sources were then tested on their own (next table).
+
+**Final accessory run** (`ctest --test-dir build -L accessories -j 3`, final sources): exit **0**, **18 / 18 passed**.
+
+| Test | Time |
+|---|---|
+| test_spectacles | 4.9 s |
+| test_wristwatch | 1.9 s |
+| test_ring | 1.8 s |
+| test_necklace | 7.5 s |
+| test_cap | 2.2 s |
+| test_bangle | 3.2 s |
+| test_accessory_serialization | 2.5 s |
+| test_accessory_layering | 147.9 s |
+| test_accessory_motion_spectacles | 38.8 s |
+| test_accessory_motion_wristwatch_left | 17.0 s |
+| test_accessory_motion_wristwatch_right | 16.7 s |
+| test_accessory_motion_ring_left | 12.9 s |
+| test_accessory_motion_ring_right | 13.0 s |
+| test_accessory_motion_necklace | 29.3 s |
+| test_accessory_motion_cap | 24.9 s |
+| test_accessory_motion_bangle_left | 20.0 s |
+| test_accessory_motion_bangle_right | 18.0 s |
+| test_accessory_motion_combined | 102.4 s |
+
+## 10. Layering (`test_accessory_layering`, passed)
+
+### 10.1 Detector check
+A cap with its band 10 mm above the brow and a 24° tilt crosses the temples. Built without fit priority: temples × crown, 0.63 mm, 17 vertices (detected).
+
+Built as an outfit, with the spectacles first and the temple channel: clear by 0.96 mm. The channel adds up to 7.45 mm of ease; the cap's body clearance is unchanged (0.56 mm); the spectacle geometry is bit-identical.
+
+### 10.2 Motion, every frame of all 11 clips
+| Combination | Fitted min distance | Min over motion | Max depth | Contact frames | Layering cost | Gated |
+|---|---|---|---|---|---|---|
+| Spectacles + cap | 2.85 mm | 0.34 mm | 0.00 | 0 | ≤ 3.4 ms/frame | **strict, passes** |
+| Spectacles + cap + necklace | 2.85 | 0.34 | 0.00 | 0 | ≤ 3.5 ms | **strict, passes** |
+| All five (spectacles, L watch, R ring, necklace, cap) | 2.85 | 0.34 | 0.00 | 0 | ≤ 4.1 ms | **strict, passes** |
+| Watch L + bangle R | — (never within 10 mm) | — | 0 | 0 | 0.06 ms | strict, passes |
+| Watch + bangle, same wrist (bangle moved 8 mm toward the hand) | 3.16 | −0.62 | 0.62 mm | 47 (Dance step 36, Dance turn 11) | ≤ 5.0 ms | reported: **unresolved in 2 clips** |
+| Spectacles + low cap (channel) | 0.96 | −0.37 | 0.37 mm | 120 (Dance step, Dance turn) | ≤ 2.8 ms | reported: **unresolved in 2 clips** |
+
+Layering adjustments add no body penetration: the cap's body clearance is unchanged, and the shifted bangle passes its motion limits (§11).
+
+Requiring only fit-time clearance for the bangle left contacts in every clip, up to 1.70 mm. That is why a 3 mm fitted margin is required (Architecture §12.1).
+
+### 10.3 Cap placement scan (spectacles at default)
+| Band above brow | Tilt 6° | Tilt 16° | Tilt 24° | Tilt 30° |
+|---|---|---|---|---|
+| 20 mm (default) | clear 2.85 | clear 7.01 | clear 7.24 | clear 1.28 |
+| 10 mm | brim × frame front 1.41 | clear 0.10 | temples × crown 0.63 | temples × crown 0.72 |
+| 0 mm | brim × frame front 1.47 | temples × crown/brim 0.98 | 1.33 | 1.40 (cap also into the head, −0.50) |
+
+All values in mm.
+
+## 11. Bangle
+**Fit, left / right:**
+
+| | Left | Right |
+|---|---|---|
+| Hand-passage girth (where the thumb base joins the palm, 68 / 64 mm past the wrist joint) | 259.8 mm | 267.1 mm |
+| Inner circumference | 266.1 mm | 273.4 mm |
+| Rigid no-compression passage would need | 357 mm | 367 mm |
+| Wrist containment radius | 28.5 mm | 30.4 mm |
+| Hang drop | 17.1 mm | 16.3 mm |
+| Band clearance | 1.20 mm | 1.23 mm |
+
+Geometry is valid. The persistence round trip passes.
+
+**Motion** (limits declared before its first motion run: penetration 1 mm, attachment 3 mm): worst penetration 0.15 mm (left, Dance step), worst attachment 1.82 mm (left, Dance step). It **passes every declared limit in every clip, both wrists** — for a bangle carried rigidly with the forearm, with no sliding or swinging.
+
+**Limitation:** the opening is larger than typical adult bangles (about 200–230 mm). The passage section includes the thenar region of this flat T-pose hand.
+
+**Linked bracelet: not built.**
+
+## 12. Earrings assessment (not implemented)
+A multi-hit lateral ray probe finds a **free lower-ear flap**, with skin on both sides and a 6–14 mm gap to the head, at y 1.555–1.570 m. Its measured thickness varies 0.6–8.2 mm between samples 5 mm apart (Research §5.2).
+
+A candidate stud frame exists (lateral axis through the flap near y 1.560, z +8 mm). It is not established as reliable, so no studs, hoops or drops were built and no piercing point was invented.
+
+## 13. Status labels (second session)
+"Strict" means every declared motion limit passes in every clip with no named exceedance.
+
+| Product | Geometry-tested | Placement-tested | Motion-tested | Strictly motion-validated | Visually reviewed (software preview) | Persistence-tested | Physically calibrated |
+|---|---|---|---|---|---|---|---|
+| Spectacles | yes | yes | yes (5 named) | no | yes | yes | no |
+| Wristwatch L/R | yes | yes | yes (8 named) | no | yes | yes | no |
+| Ring R plain | yes | yes | yes | **yes** (no finger articulation exists) | yes | yes | no |
+| Ring L stone set | yes | yes | yes (1 named) | no | yes | yes | no |
+| Necklace | yes | yes | yes (5 named) | no | yes | yes | no |
+| Cap | yes | yes | yes (13 named) | no | yes | yes | no |
+| **Bangle L/R** (new) | yes | yes | yes | **yes** (rigidly carried; does not slide or swing) | yes | yes | no |
+| Combined outfit, default 5 | — | yes | yes (layering, 0 contacts) | layering strict; the products keep their own named exceedances | yes | — | no |
+
+**Visually reviewed in the desktop renderer: none.**
+
+## 14. Superseded first-session statements
+- "Spectacles vs cap −9.34 mm" (Motion Matrix §4, Validation §7.1). Unreliable method, plus the old cap geometry; now clear by 2.85 mm at fit and ≥ 0.34 mm in motion (Research §5.3).
+- "Necklace cost dominated by per-sub-step collider refit." Body operations are about 3 ms of about 7 ms (Architecture §12.4).
+- "Earrings: lobe geometry not established." A free flap exists; reliability is not established (§12).
+- Cap motion values: re-measured after the sweatband rebuild; three clips newly exceed (`accessory_motion_known_limitations.inc`).

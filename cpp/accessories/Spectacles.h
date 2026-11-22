@@ -47,6 +47,7 @@ struct SpectaclesParams {
     float dropAngleDeg = 35.0f;
     float bridgeArch = 0.003f;
     bool lenses = true;
+    bool templeHug = true;           // drop behind the ear hugs the head (false: the original straight drop, kept for comparison)
     bool operator==(const SpectaclesParams&) const = default;
 
     // Empty when valid; otherwise the first violated range.
@@ -237,8 +238,25 @@ public:
                     const BodyContact c = head.closest(path[i]);
                     const float need = halfSection + p.templeClearance;
                     if (c.found && c.signedDistance < need) path[i] += glm::normalize(c.normal) * (need - c.signedDistance);
+                    // Behind the ear (the drop) the temple hugs the head at the same clearance, pulled in by at most 20 mm. A straight drop
+                    // splayed 2-3 cm off the narrowing back of the head (visual review, ACCESSORIES_VALIDATION.md section 8).
+                    else if (c.found && i > static_cast<size_t>(straight) && p.templeHug)
+                        path[i] -= glm::normalize(c.normal) * std::min(c.signedDistance - need, 0.020f);
                 }
                 if (pass < 3) for (size_t i = 2; i + 1 < path.size(); ++i) path[i] = 0.5f * path[i] + 0.25f * (path[i - 1] + path[i + 1]);
+            }
+            // Keep the overall length of side: cut or extend the drop along its last direction (hugging changes its arc length).
+            {
+                float run = 0.0f;
+                std::vector<Vec3> cut{path[0]};
+                for (size_t i = 1; i < path.size(); ++i) {
+                    const float seg = glm::length(path[i] - path[i - 1]);
+                    if (run + seg >= p.templeLength) { cut.push_back(path[i - 1] + (path[i] - path[i - 1]) * ((p.templeLength - run) / seg)); run = p.templeLength; break; }
+                    run += seg;
+                    cut.push_back(path[i]);
+                }
+                if (run < p.templeLength) cut.back() += glm::normalize(cut.back() - cut[cut.size() - 2]) * (p.templeLength - run);
+                path = std::move(cut);
             }
             g::appendOriented(temples.bind, g::sweep(path, g::roundedRectProfile(p.templeHeight, p.templeWidth, 0.45f * std::min(p.templeWidth, p.templeHeight), 2), false, Vec3(0, 1, 0)));
             A.fit.push_back({side == 0 ? "temple_to_bend_left" : "temple_to_bend_right", toBend, "m"});

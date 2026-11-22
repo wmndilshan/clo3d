@@ -149,3 +149,71 @@ Tested in `test_accessory_serialization`.
 The proposed integration is an **Accessories** tab in the Character & Garment Studio, with groups for Eyewear, Watches, Rings, Necklaces and Headwear (Bracelets and Earrings when built). It would hold a `std::vector<WornAccessory>` in `SimulationSession` and call `update()` after `MotionController::advance` and `deformMesh`.
 
 A renderer would draw renderable parts in their own slot range, using the footwear surface shader's finish model. The shared files (`AppShell.cpp/.h`, `main.cpp`, `ViewportRenderer.h`, `RenderPipeline.h`, `MotionController.h`) were **not** modified. See [ACCESSORIES_IMPLEMENTATION_PLAN.md](ACCESSORIES_IMPLEMENTATION_PLAN.md) §4.
+
+## 12. Second session (2026-11-12): layering, bangle, preview, corrections
+All earlier sections stand except where this section corrects them.
+
+### 12.1 Layering (`AccessoryLayering.h`)
+**Measurement.** Every accessory part is a closed, consistently oriented mesh. Accessory-to-accessory penetration is therefore measured with the exact pseudo-normal signed distance (`TriangleMeshDistance`):
+
+- every pair of worn accessories, every pair of their parts whose bounding boxes come within 10 mm, in both directions;
+- it reports minimum distance, deepest penetration, intersecting part pairs, penetrating vertices, and query counts.
+
+**Monitor (per frame).** Distance structures of rigid parts are built once in bind space, and query points are mapped through the inverse of the accessory's rigid transform, which is exact. Skinned and simulated parts are rebuilt when bounding boxes are near.
+
+**Limitation:** an edge-on-edge crossing with no vertex of either part inside the other is not detected.
+
+**Resolution by fit priority** (`AccessoryFactory::buildOutfit`, `AccessoryLayering::buildOutfit`). Each product keeps its own body fit; nothing is deformed silently.
+
+| Pair | Rule | Recorded as | Notes |
+|---|---|---|---|
+| Spectacles → cap | Spectacles are fitted first. The cap gets the spectacles' temple, hinge and end-piece vertices as obstacles, and its band and crown take extra ease near them: `templeChannelDepth` 8 mm, fading over `templeChannelWidth` 16 mm. | Cap fit value `temple_channel_max_extra_ease` | Inactive when no obstacle is within the channel width (the default cap measures 0). |
+| Watch → bangle (same wrist) | If they are closer than `minFitClearance` (3 mm), the bangle moves toward the hand in 1 mm steps, at most 10 mm. | `layering_shift_toward_hand`, or `layering_unresolved` = 1 | The bangle's geometry is otherwise unchanged. |
+| Brim × frame front | No rule. A channel cannot fix it; it needs a higher cap. Reported only. | — | Occurs with a cap band ≤ 10 mm above the brow at 6° (Validation §10.3). |
+
+### 12.2 Rigid bangle (`Bracelet.h`, kind `bangle`)
+- **Opening** = max(hand-passage girth / 2π, wrist containment radius) + clearance. The hand girth is the palm-section hull perimeter, with the thumb excluded where it is a separate loop. That follows bangle-sizing practice (hand circumference / π; Research §5.1).
+- **Hang:** it rests on the top of the wrist under gravity (bind pose).
+- **Binding:** rigid, support-matched to 8 forearm points. **It does not slide or swing.**
+- **Not built:** the linked (chain) bracelet. The necklace chain costs about 7 ms/frame, so adapting it needs a cheaper contact path first (§12.4).
+
+### 12.3 Changes to existing products
+Each change is a parameter, so the earlier geometry stays reproducible.
+
+| Product | Change | Parameter (default; old behaviour) |
+|---|---|---|
+| Spectacles | The drop behind the ear hugs the head (pulled in ≤ 20 mm); total temple length is preserved | `templeHug` (true; false = straight drop) |
+| Watch | Strap leaves the lugs tangentially; centre line is the convex hull of the offset wrist outline plus the lug points (tensioned strap) | `lugLeadOut` 6 mm; `strapSmoothing` (true; 4 mm + false = original) |
+| Cap | Sweatband is a closed band following the scalp, 30–90 % of the band ease off it (it used to be a vertical extrusion that came out through the crown) | — (construction fix) |
+| Cap | Brim root raised by the brim thickness (the underside used to sit 0.04 mm from the forehead) | — |
+| Cap | Default band tilt 12° → 6° | `bandTiltDeg` |
+| Cap | Temple channel | `templeChannelDepth`, `templeChannelWidth` |
+| Ring | A gemstone with a transparent material is no longer drawn (consistent with lenses and crystal) | — |
+| Necklace | Optional contact neighbourhood | `contactRadius` 0.22 m (0 = whole segments) |
+
+`BodyRegion::build` gained an optional bind-space sphere, so the necklace's own collider contains only body triangles within 220 mm of the Neck joint.
+
+### 12.4 Necklace cost, measured breakdown
+This corrects §6 and Motion Matrix §3.5, which said the per-sub-step collider refit "dominates". Per frame, profiled in isolation:
+
+| Contact region | Triangles | Interpolation/refit (16 sub-steps) | Closest-point queries (1,232) |
+|---|---|---|---|
+| Whole segments | 4,620 | 2.7 ms | 1.4 ms |
+| 0.22 m sphere (default) | 3,492 | 1.8 ms | 1.2 ms |
+| 0.15 m sphere | 1,135 | 0.7 ms | 1.2 ms |
+
+Body operations are about 3 ms of the about 7 ms. The rest is the 80 × 16 Gauss–Seidel sweeps and the link-mesh rebuild.
+
+The 0.15 m sphere is **not** used: the chain moves up to about 130 mm from the Neck joint. With 0.22 m the chain stays at least 41 mm inside the boundary in every clip; the harness gates that at > 20 mm. Penetration is measured against the full, unrestricted region.
+
+### 12.5 Visual review tool (`tests/AccessoryPreview.h`, `tests/accessory_preview.cpp`)
+An accessory-local software rasteriser:
+
+- orthographic, z-buffered, per-pixel normals;
+- two-sided Lambert shading, plus a Blinn–Phong highlight for the metal finish;
+- 2× supersampling; its own PNG writer;
+- deterministic; no OpenGL; no shared renderer code touched.
+
+It is **not** the desktop renderer: no shadows, environment or transparency, and a different shading model. Images show shape, placement and contact, not final appearance.
+
+Transparent parts (lenses, crystal, gem) appear only in inspection views, in a flat blue that is labelled as an inspection colour.

@@ -39,6 +39,8 @@ struct WristwatchParams {
     float rotationDeg = 0.0f;       // about the forearm
     float hourHandDeg = 305.0f;     // 10:10 display, degrees clockwise from 12
     float minuteHandDeg = 60.0f;
+    float lugLeadOut = 0.006f;      // strap arc starts this far from each lug, after a 3 mm tangent lead-out (0.004 + no smoothing: original strap)
+    bool strapSmoothing = true;
     bool operator==(const WristwatchParams&) const = default;
 
     std::string validate() const {
@@ -52,6 +54,7 @@ struct WristwatchParams {
         if (!in(wristOffset, 0.0f, 0.06f)) return "wrist offset outside 0-60 mm";
         if (!in(rotationDeg, -60.0f, 60.0f)) return "rotation outside +-60 deg";
         if (!std::isfinite(hourHandDeg) || !std::isfinite(minuteHandDeg)) return "hand angle not finite";
+        if (!in(lugLeadOut, 0.002f, 0.015f)) return "lug lead-out outside 2-15 mm";
         return {};
     }
 };
@@ -172,8 +175,16 @@ public:
 
         // Strap path: offset hull, bottom arc between the lugs.
         const float off = p.strapClearance + 0.5f * p.strapThickness;
-        const std::vector<Vec2> ring = offsetResample(hull, off, 120);
         auto planar = [&](const Vec3& w) { const Vec3 d = w - c0; return Vec2(glm::dot(d, sec.u), glm::dot(d, sec.v)); };
+        std::vector<Vec2> ring = offsetResample(hull, off, 120);
+        // Tensioned strap: its centre line is the convex hull of the offset wrist outline AND the lug points. Below the case the wrist is
+        // narrower than the lug span, so following the outline made the strap dive inward under each lug and bulge out again (visual
+        // review). A strap under tension spans straight from the lug to where it meets the wrist.
+        if (p.strapSmoothing) {
+            std::vector<Vec2> pts = ring;
+            for (const Vec3& q : {L12, L6, L12 + e12 * 0.003f, L6 - e12 * 0.003f}) pts.push_back(planar(q));
+            ring = offsetResample(convexHull(pts), 0.0f, 120);
+        }
         auto nearestIdx = [&](const Vec2& q) { size_t b = 0; float bd = 1e9f; for (size_t i = 0; i < ring.size(); ++i) { const float d = glm::length(ring[i] - q); if (d < bd) { bd = d; b = i; } } return b; };
         const size_t i12 = nearestIdx(planar(L12)), i6 = nearestIdx(planar(L6));
         auto arc = [&](bool forward) {
@@ -187,13 +198,25 @@ public:
         std::vector<Vec3> path{L12};
         for (size_t i : bottom) {
             const Vec3 w = toWorld(ring[i]);
-            if (glm::length(w - L12) > 0.004f && glm::length(w - L6) > 0.004f) path.push_back(w);
+            if (glm::length(w - L12) > p.lugLeadOut && glm::length(w - L6) > p.lugLeadOut) path.push_back(w);
         }
         path.push_back(L6);
-        // Push the strap (centre and both edges) clear of the 3D forearm.
+        // The strap leaves each lug along the case's 12-6 line (tangent lead-out) before turning down onto the wrist. Joining the lug
+        // straight to the nearest hull point left a sharp V kink at both lugs (visual review, ACCESSORIES_VALIDATION.md section 8).
+        if (p.lugLeadOut > 0.004f) {
+            path.insert(path.begin() + 1, L12 + e12 * 0.003f);
+            path.insert(path.end() - 1, L6 - e12 * 0.003f);
+        }
+        // Push the strap (centre and both edges) clear of the 3D forearm; with smoothing, Laplacian passes between push-outs (the lug
+        // points and their lead-out points stay fixed).
         const float need = p.strapClearance + 0.5f * p.strapThickness;
-        for (int pass = 0; pass < 4; ++pass)
-            for (size_t i = 1; i + 1 < path.size(); ++i) {
+        const size_t fixedEnds = p.lugLeadOut > 0.004f ? 2 : 1;
+        for (int pass = 0; pass < (p.strapSmoothing ? 8 : 4); ++pass) {
+            if (p.strapSmoothing && pass < 7) {
+                const std::vector<Vec3> prev = path;
+                for (size_t i = fixedEnds; i + fixedEnds < path.size(); ++i) path[i] = 0.5f * prev[i] + 0.25f * (prev[i - 1] + prev[i + 1]);
+            }
+            for (size_t i = fixedEnds; i + fixedEnds < path.size(); ++i) {
                 float deficit = 0.0f; Vec3 dirOut(0.0f);
                 for (float e : {-0.5f, 0.0f, 0.5f}) {
                     const BodyContact c = arm.closest(path[i] + axis * (e * p.strapWidth));
@@ -201,6 +224,7 @@ public:
                 }
                 if (deficit > 0.0f) path[i] += dirOut * deficit;
             }
+        }
         AccessoryPart strap{"strap"}, buckle{"buckle"};
         strap.binding = buckle.binding = AccessoryBinding::Skinned;
         g::appendOriented(strap.bind, g::sweep(path, g::roundedRectProfile(p.strapWidth, p.strapThickness, 0.45f * p.strapThickness, 2), false, axis, true));

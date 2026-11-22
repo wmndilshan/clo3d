@@ -4,6 +4,7 @@
 // MotionController has advanced. Rigid and Skinned parts are a pure function of the pose; the necklace is stepped (its state persists).
 // Nothing here touches the garment solver, footwear, rendering or the avatar.
 #include "AccessoryDefinition.h"
+#include <numeric>
 
 namespace clo3d {
 
@@ -30,7 +31,28 @@ struct WornAccessory {
 
 class AccessoryFactory {
 public:
-    static WornAccessory build(const AccessoryDefinition& d, const GarmentMesh& bind, const CharacterRig& rig) {
+    // An outfit, built in fit-priority order (ACCESSORIES_ARCHITECTURE.md, "Layering"): spectacles before the cap, so a cap worn over
+    // spectacles can make room for the temples (CapParams temple channel). Each product keeps its own body fit; the only cross-product
+    // input is the cap's obstacle set, and its effect is recorded in the cap's fit report (temple_channel_max_extra_ease). Results are
+    // returned in the definitions' original order.
+    static std::vector<WornAccessory> buildOutfit(const std::vector<AccessoryDefinition>& defs, const GarmentMesh& bind, const CharacterRig& rig) {
+        std::vector<WornAccessory> out(defs.size());
+        std::vector<size_t> order(defs.size());
+        std::iota(order.begin(), order.end(), size_t(0));
+        auto priority = [&](size_t i) { return defs[i].kind == AccessoryKind::Cap ? 1 : 0; };
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return priority(a) < priority(b); });
+        std::vector<Vec3> temples;
+        for (size_t i : order) {
+            const std::vector<Vec3>* obstacles = defs[i].kind == AccessoryKind::Cap && !temples.empty() ? &temples : nullptr;
+            out[i] = build(defs[i], bind, rig, obstacles);
+            if (defs[i].kind == AccessoryKind::Spectacles && out[i].ok() && defs[i].visible)
+                for (const char* part : {"temples", "hinges", "end_pieces"})
+                    if (const AccessoryPart* q = out[i].assembly.part(part)) temples.insert(temples.end(), q->bind.vertices.begin(), q->bind.vertices.end());
+        }
+        return out;
+    }
+
+    static WornAccessory build(const AccessoryDefinition& d, const GarmentMesh& bind, const CharacterRig& rig, const std::vector<Vec3>* obstacles = nullptr) {
         WornAccessory w;
         w.definition = d;
         if (const std::string e = d.validate(); !e.empty()) { w.assembly.error = std::string(accessoryKindKey(d.kind)) + ": " + e; return w; }
@@ -39,12 +61,13 @@ public:
             case AccessoryKind::Wristwatch: w.assembly = WristwatchFactory::build(d.watch, d.side, bind, rig, d.primary, d.secondary, d.tertiary); break;
             case AccessoryKind::Ring: w.assembly = RingFactory::build(d.ring, d.side, bind, rig, d.primary, d.secondary); break;
             case AccessoryKind::Necklace: w.assembly = NecklaceFactory::build(d.necklace, bind, rig, w.chain, d.primary, d.secondary); break;
-            case AccessoryKind::Cap: w.assembly = CapFactory::build(d.cap, bind, rig, d.primary, d.secondary); break;
+            case AccessoryKind::Cap: w.assembly = CapFactory::build(d.cap, bind, rig, d.primary, d.secondary, obstacles); break;
+            case AccessoryKind::Bangle: w.assembly = BangleFactory::build(d.bangle, d.side, bind, rig, d.primary); break;
             default: w.assembly.error = "unknown accessory kind"; return w;
         }
         if (!w.assembly.ok) return w;
-        if (!d.placement.identity() && (d.kind == AccessoryKind::Spectacles || d.kind == AccessoryKind::Ring || d.kind == AccessoryKind::Cap)) applyPlacement(w.assembly, d.placement, bind);
-        w.regionValid = w.region.build(bind, rig, w.assembly.contactJoints);
+        if (!d.placement.identity() && (d.kind == AccessoryKind::Spectacles || d.kind == AccessoryKind::Ring || d.kind == AccessoryKind::Cap || d.kind == AccessoryKind::Bangle)) applyPlacement(w.assembly, d.placement, bind);
+        w.regionValid = w.region.build(bind, rig, w.assembly.contactJoints, w.assembly.contactCentre, w.assembly.contactRadius);
         if (w.regionValid) w.region.update(bind.vertices);
         // Fitted state = bind pose.
         PoseEvaluation rest;

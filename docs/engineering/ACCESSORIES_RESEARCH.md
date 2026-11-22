@@ -127,3 +127,37 @@ These are well-known publications, cited for method only. Their bibliographic de
 - No calibrated mass, stiffness or friction for chains or straps.
 - No measured BRDF for any material.
 - Fit values are geometric. No comfort, pressure or anatomical accuracy claim is made for this avatar.
+
+## 5. Second session additions (2026-11-12)
+Everything in §1–§4 is preserved; this section adds findings from the second session and corrects one first-session statement.
+
+### 5.1 Bangle sizing (new source)
+| # | Source | Organisation | URL | Claims used |
+|---|---|---|---|---|
+| 11 | Bangle size guides | The Jewellery Room; Jewellerybox; Abbott Lyon (retailers) | https://thejewelleryroom.com/pages/size-guide-bangles ; https://www.jewellerybox.co.uk/blogs/blog/how-to-find-your-bangle-size ; https://www.abbottlyon.com/blogs/size-fit/sizing-your-bangle-for-perfect-fit | **[S]** A closed bangle is sized by **hand** circumference: a snug tape around the knuckles including the thumb knuckle, with the thumb tucked toward the little finger. **[S]** Inner diameter = hand circumference / π. **[S]** Open, hinged and cuff bangles are sized by the wrist instead. |
+
+- **[I]** The hand compresses into a near-round section while a closed bangle passes over it. The passage requirement is therefore the hand's girth / 2π, not the minimum enclosing circle of the rigid hand.
+- **Measured on SMPL:** girth model 41.3 / 42.5 mm radius (L/R); rigid no-compression circle 56.8 / 58.4 mm. The rigid circle would demand an inner circumference of about 360 mm, which is unrealistic.
+
+### 5.2 Ear lobe: a candidate frame exists (corrects §3.6)
+§3.6 said the ear had "no separated lobe geometry". A multi-hit ray probe shows that is wrong.
+
+**Method:** lateral rays from +x through the lower left ear, counting every surface crossing, plus upward rays under the ear at x = 78 mm.
+
+**Finding:** at y 1.555–1.570 m and z 0 to +15 mm the rays cross three surfaces: into the lobe, out of the lobe, then into the head. The lower ear is a **free flap** with a 6–14 mm gap behind it, and its underside (the lobe bottom) is at about y 1.555–1.560 m.
+
+| Sample (y, z) | Lobe surface in | Lobe surface out | Head surface | Lobe thickness |
+|---|---|---|---|---|
+| 1.565, 0 | 80.7 | 80.1 | 65.6 | 0.6 mm |
+| 1.560, +5 | 79.6 | 78.0 | 64.1 | 1.6 mm |
+| 1.555, +15 | 77.5 | 72.6 | 66.0 | 4.9 mm |
+| 1.560, +10 | 79.6 | 71.4 | 66.2 | 8.2 mm |
+
+(Values are |x| in mm.)
+
+**[I]** A lobe frame is constructible: a lateral piercing axis through the flap near y 1.560, z +8 mm. However, the thickness varies from 0.6 to 8.2 mm across samples 5 mm apart, an artefact of about 1 cm mesh edges; a real lobe is about 4–5 mm. The frame is therefore **not yet established as reliable**, and studs, hoops and drops remain unbuilt. The probe code is described in ACCESSORIES_VALIDATION.md §12.
+
+### 5.3 Measurement method correction (cross-accessory clearance)
+The first session reported spectacles vs cap at −9.34 mm. That used the sign of an open-feature closest-point query against accessory meshes, which is not reliable. All accessory parts are closed and consistently oriented, so the exact pseudo-normal signed distance (`TriangleMeshDistance`; Bærentzen & Aanæs 2005, already cited in that header) is used now.
+
+With the second-session cap geometry the pair is clear by 2.85 mm. The two changes (method, and the sweatband rebuild) happened together, so the share of the old −9.34 mm due to each is **not separated**.

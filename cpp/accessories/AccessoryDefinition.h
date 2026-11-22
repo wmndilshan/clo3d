@@ -1,6 +1,7 @@
 #pragma once
 // Serialisable accessory configuration (ACCESSORIES_ARCHITECTURE.md, "Definition, instance, assembly"). A definition holds parameters
 // only: no geometry and no simulation state. AccessoryFactory builds a WornAccessory from it and the avatar.
+#include "Bracelet.h"
 #include "Cap.h"
 #include "Necklace.h"
 #include "Ring.h"
@@ -36,6 +37,7 @@ struct AccessoryDefinition {
     RingParams ring;
     NecklaceParams necklace;
     CapParams cap;
+    BangleParams bangle;
     // Material slots: primary (frame, case, band, chain, cap fabric), secondary (lens, strap, stone, pendant, seam accent), tertiary (dial).
     AccessoryMaterialSlot primary, secondary, tertiary;
     bool operator==(const AccessoryDefinition&) const = default;
@@ -51,6 +53,7 @@ struct AccessoryDefinition {
             case AccessoryKind::Wristwatch: d.primary.material = M::PolishedSteel; d.secondary.material = M::Leather; d.tertiary.material = M::DialEnamel; break;
             case AccessoryKind::Ring: d.primary.material = M::YellowGold; d.secondary.material = M::Gemstone; break;
             case AccessoryKind::Necklace: d.primary.material = M::YellowGold; d.secondary.material = M::YellowGold; break;
+            case AccessoryKind::Bangle: d.primary.material = M::Silver; break;
             case AccessoryKind::Cap:
                 d.primary.material = M::CottonTwill;
                 d.secondary.material = M::CottonTwill; d.secondary.overrideColor = true; d.secondary.color = Vec3(0.88f, 0.88f, 0.86f);
@@ -69,6 +72,7 @@ struct AccessoryDefinition {
             case AccessoryKind::Ring: return ring.validate();
             case AccessoryKind::Necklace: return necklace.validate();
             case AccessoryKind::Cap: return cap.validate();
+            case AccessoryKind::Bangle: return bangle.validate();
             default: return "unknown kind";
         }
     }
