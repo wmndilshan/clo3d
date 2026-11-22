@@ -333,9 +333,12 @@ public:
     // Recomputes which torso/arm triangles are buried inside the other part for the current query pose: a triangle is
     // culled when its centroid lies more than 1 mm inside the other part's surface (exact closest point restricted to
     // that part's triangles, sign from interpolated vertex normals).
+    // Updates query geometry from current interpolation without refitting unused partTrees_
+    // on every substep; partTrees_ are refit lazily only when overlap/part queries need them.
     void updateOverlapMask() {
         disabled_.assign(overlapEnabled_ ? triangleCount() : 0, 0);
         if (!overlapEnabled_) return;
+        ensurePartTreesRefit();
         constexpr float kReach = 0.06f;   // deepest arm-in-torso burial measured on SMPL is a few cm
         // Bounding boxes of the labelled parts in the current pose; only triangles inside another part's box (grown by
         // kReach) can be buried in it.
@@ -384,6 +387,7 @@ private:
                                 const Tree* treeOverride = nullptr, bool behindOnly = false) const {
         BodyContact c;
         if (treeOverride) part = 0;
+        else if (part >= 0) ensurePartTreesRefit();
         // Part queries traverse that part's own tree; full queries the main tree, skipping culled triangles.
         const Tree& tree = treeOverride ? *treeOverride : (part >= 0 ? partTrees_[std::clamp(part, 0, 3)] : tree_);
         const std::vector<Node>& nodes_ = tree.nodes;
@@ -398,18 +402,22 @@ private:
             const TriangleClosestPoint cp = closestPointOnTriangle(pd, a, b, cc);
             if (cp.distanceSquared < best2) { best2 = cp.distanceSquared; bestCp = cp; bestTri = hint; }
         }
-        uint32_t stack[96]; int sp = 0; stack[sp++] = 0;
+        struct StackItem { uint32_t node; float d2; };
+        StackItem stack[96]; int sp = 0;
+        const float rootD2 = boxDistance2(nodes_[0], p);
+        if (rootD2 <= best2) stack[sp++] = {0u, rootD2};
         while (sp) {
-            const Node& nd = nodes_[stack[--sp]];
-            if (boxDistance2(nd, p) > best2) continue;
+            const StackItem top = stack[--sp];
+            if (top.d2 > best2) continue;
+            const Node& nd = nodes_[top.node];
             if (nd.count) {
                 for (uint32_t k = 0; k < nd.count; ++k) {
                     const uint32_t t = order_[nd.first + k];
                     if (t == bestTri && t == hint) continue;     // already evaluated as the warm-start candidate
                     if (part < 0 && !disabled_.empty() && disabled_[t]) continue;
                     if (part < 0 && exclude && (*exclude)[t]) continue;
-                    if (behindOnly && glm::dot(p - query_[indices_[3 * t]], glm::cross(query_[indices_[3 * t + 1]] - query_[indices_[3 * t]], query_[indices_[3 * t + 2]] - query_[indices_[3 * t]])) > 0.0f) continue;
                     const Vec3& fa = query_[indices_[3 * t]]; const Vec3& fb = query_[indices_[3 * t + 1]]; const Vec3& fc = query_[indices_[3 * t + 2]];
+                    if (behindOnly && glm::dot(p - fa, glm::cross(fb - fa, fc - fa)) > 0.0f) continue;
                     // Same pruning rule as for BVH nodes, applied to the triangle's own bounding box.
                     {
                         const Vec3 lo = glm::min(glm::min(fa, fb), fc), hi = glm::max(glm::max(fa, fb), fc);
@@ -422,9 +430,14 @@ private:
                 }
             } else {
                 uint32_t l = nd.left, r = nd.right;
-                if (boxDistance2(nodes_[l], p) < boxDistance2(nodes_[r], p)) std::swap(l, r);
-                if (sp + 2 > 96) break;
-                stack[sp++] = l; stack[sp++] = r;
+                float dl = boxDistance2(nodes_[l], p), dr = boxDistance2(nodes_[r], p);
+                if (dl < dr) {
+                    if (dr <= best2 && sp < 96) stack[sp++] = {r, dr};
+                    if (dl <= best2 && sp < 96) stack[sp++] = {l, dl};
+                } else {
+                    if (dl <= best2 && sp < 96) stack[sp++] = {l, dl};
+                    if (dr <= best2 && sp < 96) stack[sp++] = {r, dr};
+                }
             }
         }
         if (bestTri == UINT32_MAX) return c;
@@ -740,7 +753,7 @@ private:
     Vec3 centroid(uint32_t t) const { return (current_[indices_[3 * t]] + current_[indices_[3 * t + 1]] + current_[indices_[3 * t + 2]]) / 3.0f; }
 
     // Children always have larger indices than their parent, so a reverse sweep refits bottom-up.
-    void refit(Tree& tree) {
+    void refit(Tree& tree) const {
         for (size_t n = tree.nodes.size(); n-- > 0;) {
             Node& nd = tree.nodes[n];
             if (nd.count) {
@@ -757,13 +770,20 @@ private:
         }
     }
 
+    void ensurePartTreesRefit() const {
+        if (!partTreesDirty_) return;
+        for (Tree& t : partTrees_) refit(t);
+        partTreesDirty_ = false;
+    }
+
     void refit() {
         refit(tree_);
-        for (Tree& t : partTrees_) refit(t);
+        partTreesDirty_ = true;
     }
 
     void refreshQueryGeometry() {
-        normals_.assign(query_.size(), Vec3(0.0f));
+        if (normals_.size() != query_.size()) normals_.assign(query_.size(), Vec3(0.0f));
+        else std::fill(normals_.begin(), normals_.end(), Vec3(0.0f));
         for (size_t t = 0; t + 2 < indices_.size(); t += 3) {
             const Vec3 a = query_[indices_[t]], b = query_[indices_[t + 1]], c = query_[indices_[t + 2]];
             const Vec3 n = glm::cross(b - a, c - a);
@@ -777,7 +797,8 @@ private:
     std::vector<uint32_t> indices_;
     std::vector<Vec3> previous_, current_, query_, queryPrev_, normals_;
     Tree tree_;              // all proxy triangles
-    Tree partTrees_[4];      // per overlap part (index 1 torso, 2 left arm, 3 right arm); empty unless configured
+    mutable Tree partTrees_[4];      // per overlap part (index 1 torso, 2 left arm, 3 right arm); empty unless configured
+    mutable bool partTreesDirty_ = false;
     std::vector<int8_t> triPart_;     // per proxy triangle: 0 other / junction, 1 torso, 2 left arm, 3 right arm
     std::vector<char> disabled_;      // per proxy triangle: buried inside another part (overlap culling)
     std::vector<char> rim_;           // per proxy triangle: on the open boundary of its part

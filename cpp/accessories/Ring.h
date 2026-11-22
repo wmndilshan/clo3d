@@ -167,6 +167,7 @@ public:
         band.material = metal;
         setting.material = metal;
         gem.material = stone;
+        gem.renderable = !AccessoryMaterials::get(stone.material).transparent;   // a gemstone needs transparency the renderer lacks
         for (AccessoryPart* q : {&band, &setting, &gem}) {
             if (q->bind.vertices.empty()) continue;
             g::transform(q->bind, B);

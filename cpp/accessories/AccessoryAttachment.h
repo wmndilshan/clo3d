@@ -24,13 +24,15 @@ namespace clo3d {
 class BodyRegion {
 public:
     bool build(const GarmentMesh& bind, const CharacterRig& rig, std::initializer_list<int> joints) { return build(bind, rig, std::vector<int>(joints)); }
-    bool build(const GarmentMesh& bind, const CharacterRig& rig, const std::vector<int>& joints) {
+    // Optional neighbourhood: only triangles with every vertex within `radius` of `centre` (bind space; radius <= 0: no limit). A smaller
+    // collider is cheaper to refit each sub-step; the caller must show its accessory never reaches the boundary (necklace: measured).
+    bool build(const GarmentMesh& bind, const CharacterRig& rig, const std::vector<int>& joints, const Vec3& centre = Vec3(0.0f), float radius = 0.0f) {
         std::vector<char> keep(bind.indices.size() / 3, 0);
         for (size_t t = 0; t < keep.size(); ++t) {
             bool in = true;
             for (int k = 0; k < 3 && in; ++k) {
                 const int s = rig.vertexSegment[bind.indices[3 * t + k]];
-                in = std::find(joints.begin(), joints.end(), s) != joints.end();
+                in = std::find(joints.begin(), joints.end(), s) != joints.end() && (radius <= 0.0f || glm::length(bind.vertices[bind.indices[3 * t + k]] - centre) <= radius);
             }
             keep[t] = in ? 1 : 0;
         }

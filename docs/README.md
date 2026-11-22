@@ -30,6 +30,7 @@ Documents are kept where they were written, and historical reports are retained 
 - [engineering/HUMAN_RIG_AND_MOTION_DESIGN.md](engineering/HUMAN_RIG_AND_MOTION_DESIGN.md)
 - [engineering/GRAPHICSRESEARCH_SMPL_AUDIT.md](engineering/GRAPHICSRESEARCH_SMPL_AUDIT.md)
 - [engineering/SMPL_POSE_CORRECTIVE_IMPLEMENTATION.md](engineering/SMPL_POSE_CORRECTIVE_IMPLEMENTATION.md)
+- [engineering/SMPL_AVATAR_DEFORMATION_VALIDATION.md](engineering/SMPL_AVATAR_DEFORMATION_VALIDATION.md): SMPL deformation pipeline audit, tangent-space surface strain, close-fit pose envelope for the boxer briefs (software verified; avatar not validated against measured skin)
 - [engineering/ZD_ECN_REFERENCE_ANALYSIS.md](engineering/ZD_ECN_REFERENCE_ANALYSIS.md)
 - [engineering/ZD_ECN_TECHNICAL_REVIEW.md](engineering/ZD_ECN_TECHNICAL_REVIEW.md)
 - [engineering/ANIMATION_SYSTEM_AUDIT.md](engineering/ANIMATION_SYSTEM_AUDIT.md)
@@ -71,7 +72,20 @@ Documents are kept where they were written, and historical reports are retained 
 - [engineering/GARMENT_LIBRARY_LAYERED_OUTFITS.md](engineering/GARMENT_LIBRARY_LAYERED_OUTFITS.md)
 - [engineering/GARMENT_LIBRARY_UNDERWEAR.md](engineering/GARMENT_LIBRARY_UNDERWEAR.md)
 - [engineering/POST_MERGE_BASELINE_2026-11-11.md](engineering/POST_MERGE_BASELINE_2026-11-11.md): post-merge verification baseline (HEAD b3732fc + main.cpp fix)
-- [engineering/BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md](engineering/BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md): boxer briefs, trouser-style with a crotch gusset (fit-approved since the 2026-11-12 centre waist extension; the motion test fails on stretch)
+- [engineering/FULL_SYSTEM_ENGINEERING_AUDIT.md](engineering/FULL_SYSTEM_ENGINEERING_AUDIT.md): comprehensive system audit, architecture matrix, defect register (2026-11-13)
+- [engineering/FULL_SYSTEM_BUG_FIX_REPORT.md](engineering/FULL_SYSTEM_BUG_FIX_REPORT.md): root-cause analysis, controlled bug fixes and verification report (2026-11-13)
+- [engineering/GPU_CPU_SOLVER_VERIFICATION.md](engineering/GPU_CPU_SOLVER_VERIFICATION.md): GPU solver inventory and case-by-case CPU/GPU comparison, toolchain and rounding sensitivity of the motion gates (NEAR_LIMIT margin diagnostics, policy proposal), boxer briefs residual failure and Spin penetration discrepancy (2026-11-22)
+- [engineering/SHARED_SOLVER_REGRESSION_ATTRIBUTION.md](engineering/SHARED_SOLVER_REGRESSION_ATTRIBUTION.md): attribution of five garment motion failures to three refactors that changed rounding (self-collision, analytic bending, linear distance compliance), corrected to bit-identical results with a parity test (2026-11-22)
+- [engineering/BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md](engineering/BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md): boxer briefs, trouser-style with a crotch gusset (historical reconciliation & validation audit 2026-11-14; fit-approved since the centre waist extension; motion test fails on stretch)
+- [engineering/CLOSE_FIT_MATERIAL_RESEARCH.md](engineering/CLOSE_FIT_MATERIAL_RESEARCH.md): close-fit knit and elastic-binding materials: model audit, measurement protocol, architecture and coupon design, policy framework (researched and designed; not measured, not calibrated)
+- [engineering/templates/CLOSE_FIT_FABRIC_SPECIMEN_SUBMISSION.md](engineering/templates/CLOSE_FIT_FABRIC_SPECIMEN_SUBMISSION.md) and [engineering/templates/CLOSE_FIT_LAB_DATA_GUIDE.md](engineering/templates/CLOSE_FIT_LAB_DATA_GUIDE.md): laboratory submission sheet and data guide for the close-fit jersey and elastic binding, with the raw and derived CSV templates in `data/templates/close_fit_material/` (templates only; no measurements)
+- [engineering/CLOSE_FIT_KNIT_CHARACTERIZATION_AND_INTEGRATION.md](engineering/CLOSE_FIT_KNIT_CHARACTERIZATION_AND_INTEGRATION.md): verified test methods (with corrections to the package), solver capability audit, CSV importer defects fixed, data integration specification and calibration order (no measurements)
+- [engineering/laboratory/LABORATORY_CANDIDATE_REGISTER.md](engineering/laboratory/LABORATORY_CANDIDATE_REGISTER.md): commercial and academic textile testing laboratories in Sri Lanka and international fallbacks (ISO/IEC 17025 accreditation, scopes, equipment, verified contacts)
+- [engineering/laboratory/MATERIAL_PROCUREMENT_SPECIFICATION.md](engineering/laboratory/MATERIAL_PROCUREMENT_SPECIFICATION.md): physical procurement specifications for cotton/elastane jersey (Material A), self-fabric waistband baseline (Material B1), and optional elastic alternative (Material B2)
+- [engineering/laboratory/SPECIMEN_QUANTITY_AND_CUTTING_PLAN.md](engineering/laboratory/SPECIMEN_QUANTITY_AND_CUTTING_PLAN.md): coupon quantity derivations (102 jersey coupons dedicated / 94 shared + 15 non-destructive spots, 47 optional elastic coupons), dimensional cutting layout, and planning yardage estimates
+- [engineering/laboratory/LAB_TEST_REQUEST_AND_RFQ.md](engineering/laboratory/LAB_TEST_REQUEST_AND_RFQ.md): itemized test requisition modules A/B1/B2/C, raw time-series data export specifications (CSV >=10 Hz), and laboratory response matrix
+- [engineering/laboratory/SPECIMEN_CHAIN_OF_CUSTODY.md](engineering/laboratory/SPECIMEN_CHAIN_OF_CUSTODY.md): specimen identification schema (<material_id>-<dir>-<test>-<NN>), marking protocol, flat packaging guidelines, and custody transfer log
+- [engineering/laboratory/TEXTILE_MEASUREMENT_EXECUTION_PLAN.md](engineering/laboratory/TEXTILE_MEASUREMENT_EXECUTION_PLAN.md): 12-stage procurement-to-handover workflow, three-tier data quality framework (integrity gates, behavioral diagnostics, suitability decisions), and project tracking table
 - [engineering/BRIEFS_IMPLEMENTATION_AND_VALIDATION.md](engineering/BRIEFS_IMPLEMENTATION_AND_VALIDATION.md): briefs (dedicated block with gusset), close-fit stretch decision (2026-11-10)
 - [engineering/GARMENT_BODY_FRICTION_ROLLOUT.md](engineering/GARMENT_BODY_FRICTION_ROLLOUT.md)
 - [engineering/SAREE_BLOUSE_TRUE_CROSSING_ANALYSIS.md](engineering/SAREE_BLOUSE_TRUE_CROSSING_ANALYSIS.md)
@@ -111,6 +125,10 @@ Documents are kept where they were written, and historical reports are retained 
 - [visuals/canonical-live-render.png](visuals/canonical-live-render.png)
 
 ## Validation (latest first)
+- [engineering/FINAL_RELEASE_READINESS_REVIEW.md](engineering/FINAL_RELEASE_READINESS_REVIEW.md) (2026-11-14, independent release readiness review, full system integrity audit, 6 desktop accessories, 117 CTest suite baseline)
+- [engineering/FULL_SYSTEM_BUG_FIX_REPORT.md](engineering/FULL_SYSTEM_BUG_FIX_REPORT.md) (2026-11-14, desktop accessories UI stabilization, transparency deferral, cap temple channel investigation, full regression closure)
+- [engineering/FULL_SYSTEM_ENGINEERING_AUDIT.md](engineering/FULL_SYSTEM_ENGINEERING_AUDIT.md) (2026-11-13, full system 12-domain audit, 4-worktree baseline)
+- [engineering/ACCESSORIES_VALIDATION.md](engineering/ACCESSORIES_VALIDATION.md) (2026-11-14, 6 accessory kinds, bangle, outfit layering, desktop studio UI, motion matrix)
 - [engineering/PHASE_FINAL_VALIDATION.md](engineering/PHASE_FINAL_VALIDATION.md) (2026-11-07, 12 iterations, under-blouse classification, full matrix)
 - [engineering/SAREE_PHYSICS_REMAINING_FAILURES.md](engineering/SAREE_PHYSICS_REMAINING_FAILURES.md)
 - [engineering/GENERALIZED_DRAPING_VALIDATION.md](engineering/GENERALIZED_DRAPING_VALIDATION.md) (2026-11-06, layered saree outfits, dupatta, shawl)

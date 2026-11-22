@@ -78,6 +78,28 @@ int main(int argc, char** argv) {
             for (const Known& kn : known) if (substeps == 8 && clip.name == kn.clip) k = &kn;
             printSaree(tag.c_str(), clip.name, r, r.within(limits), k != nullptr);
             CLO3D_CHECK(r.finite && r.nonFinite == 0);
+            {   // Threshold-distance diagnostics (reporting only; the decision below is unchanged).
+                const float n = r.sareeParticles ? static_cast<float>(r.sareeParticles) : 1.0f;
+                SareeLimits gate = limits;
+                if (k && k->stretch) gate.sareeStretchP95 = 1e9f;
+                if (k && k->penetration) gate.penetrationFraction = 1e9f;
+                if (k && k->depth) gate.depth = 1e9f;
+                if (k && k->under) gate.underBlouseFraction = 1e9f;
+                if (k && k->tuck) gate.tuckStretch = 1e9f;
+                if (k && k->blouseGap) gate.blouseSeamGap = 1e9f;
+                if (k && k->pallu) gate.palluRetention = 1e9f;
+                // Saree-specific metrics (under-blouse, tuck, pallu) have no measured sensitivity band: band 0 (unknown).
+                printGateMargins(tag.c_str(), clip.name,
+                                 {{"saree_stretch_p95", r.sareeP95, limits.sareeStretchP95, k && k->stretch, r.sareeP95T, SensitivityBand::stretchP95, ""},
+                                  {"penetration_fraction", r.penetrating / n, limits.penetrationFraction, k && k->penetration, r.penetrating ? r.penetratingT : -1.0f,
+                                   SensitivityBand::penetrationFraction, ""},
+                                  {"penetration_depth_m", r.depth, limits.depth, k && k->depth, r.depth > 0.0f ? r.depthT : -1.0f, SensitivityBand::depth, ""},
+                                  {"blouse_seam_gap_m", r.blouseGap, limits.blouseSeamGap, k && k->blouseGap, r.blouseGapT, SensitivityBand::seamGap, ""},
+                                  {"under_blouse_fraction", r.underBlouse / n, limits.underBlouseFraction, k && k->under, r.underBlouse ? r.underBlouseT : -1.0f, 0.0, ""},
+                                  {"tuck_stretch_p95", r.tuckStretch, limits.tuckStretch, k && k->tuck, r.tuckStretchT, 0.0, ""},
+                                  {"pallu_distance_m", r.palluDistance, limits.palluRetention, k && k->pallu, r.palluDistanceT, 0.0, ""}},
+                                 substeps == 8, substeps == 8 ? r.within(gate) : r.within(limits));
+            }
             if (substeps != 8) continue;
             SareeLimits gate = limits;
             if (k && k->stretch) gate.sareeStretchP95 = 1e9f;

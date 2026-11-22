@@ -51,6 +51,10 @@ if(BUILD_TESTING)
     # Diagnostic, not a CTest test: the superseded straight leg-tube boxer briefs (comparison baseline; its fit fails).
     add_executable(diagnostic_boxer_briefs_tube tests/diagnostic_boxer_briefs_tube.cpp)
     target_link_libraries(diagnostic_boxer_briefs_tube PRIVATE clo3d_fitting)
+    # Diagnostic, not a CTest test: boxer briefs motion-strain localisation (per panel / region / frame, kinematics, body-surface
+    # stretch, controlled one-factor experiments). BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 14.
+    add_executable(diagnostic_boxer_briefs_motion_strain tests/diagnostic_boxer_briefs_motion_strain.cpp)
+    target_link_libraries(diagnostic_boxer_briefs_motion_strain PRIVATE clo3d_fitting)
 endif()
 
 if(BUILD_TESTING)

@@ -147,3 +147,35 @@ Nearly all of the cost is the body collider's refit at each sub-step, not the co
 | Per-frame accessory update | 7.40–7.85 ms (necklace ≈ 7.2 ms of it; the other four together ≈ 0.4 ms) |
 | Cross-accessory clearance (fitted state) | **spectacles vs cap −9.34 mm**: the temples pass through the cap's sweatband and crown above the ears. Not gated, because accessories are not layered against each other (Validation §7). |
 | Per-product results | Identical to the single-product runs: accessories do not interact. |
+
+---
+
+## 5. Second session results (2026-11-12, final sources, pose correctives on)
+Limits are unchanged. The bangle's limits (penetration 1 mm, attachment 3 mm) were declared before its first motion run. Each value is the worst over all 11 clips.
+
+| Product | Worst penetration | Worst attachment | Worst lug gap | Worst strain | Update cost | Named exceedances | Change since §3 |
+|---|---|---|---|---|---|---|---|
+| Spectacles (`templeHug`) | 0.38 mm (Toe stand) | 2.39 mm (Pop hits) | — | — | ≤ 0.22 ms | 5 | none (hug acts behind the ear; trackers unchanged) |
+| Watch L | 0.00 | 0.55 | 2.64 mm (Dance step) | — | ≤ 0.23 ms | 3 | **identical to 0.01 mm** |
+| Watch R | 0.00 | 0.64 | 3.16 mm (Dance step) | — | ≤ 0.23 ms | 5 | **identical to 0.01 mm** |
+| Ring L stone set | 0.57 | 1.25 (Pop hits) | — | — | ≤ 0.05 ms | 1 | none |
+| Ring R plain | 0.00 | 0.88 | — | — | ≤ 0.05 ms | 0 | none (strict) |
+| Necklace (0.22 m contact sphere) | 7.02 (Jump) | — | — | 6.16 % (Jump) | ≤ 8.0 ms | 5 | none; closest approach to the sphere edge ≥ 41 mm (Jump), 91–105 mm otherwise |
+| Cap (rebuilt sweatband, 6° tilt) | 7.51 (Dance turn) | 3.92 (Pose point) | — | — | ≤ 0.11 ms | 13 | Walk 1.81→2.01, Jump 1.93→2.72, Moonwalk 1.84→2.44 now exceed |
+| **Bangle L** (new) | 0.15 (Dance step) | 1.82 (Dance step) | — | — | ≤ 0.06 ms | 0 | strict |
+| **Bangle R** (new) | 0.00 | 1.25 (Dance turn) | — | — | ≤ 0.06 ms | 0 | strict |
+
+## 6. Second session experiments, including negative results
+1. **Watch strap geometry vs lug gap.** Three strap constructions all gave identical lug gaps, to 0.01 mm, in all 22 runs:
+   - the original strap;
+   - a 3 mm tangent lead-out plus smoothing;
+   - the tensioned (convex hull) strap.
+
+   The gap is not a strap-shape effect. It is relative motion between the support-matched rigid case and the skin under the strap ends, about 26 mm from the case centre. Joining the strap ends to the case would hide it; that was deliberately not done.
+2. **Cap: more supports.** Adding 8 supports about 25 mm up the scalp to the 8 band supports (4 clips) changed penetration by −0.15…+0.16 mm and attachment by −0.21…+0.18 mm. A rigid shell cannot follow the corrective-deformed scalp on this avatar; that is now treated as established, not as a fit bug.
+3. **Cap sweatband rebuild.** It is now correct by visual review, but deeper in motion, because it lies on the scalp all round (§5).
+4. **Necklace contact neighbourhood.** Total update cost was 6.8–7.5 ms before and 6.8–8.0 ms after; no clear change. The isolated profile (Architecture §12.4) shows body operations are only about 3 ms of the frame.
+5. **Bangle on the same wrist as the watch.** Requiring clearance only at fit left contacts in every clip (up to 1.70 mm). A 3 mm fitted margin moved the bangle 8 mm toward the hand and cleared 9 of 11 clips.
+
+## 7. Layering under motion
+See Validation §10.2. The default combined outfit has **0 accessory-to-accessory contact frames** in all 11 clips, with a minimum distance of 0.34 mm (spectacles to cap, Dance mandiya).

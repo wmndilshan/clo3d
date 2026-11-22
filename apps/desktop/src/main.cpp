@@ -20,6 +20,7 @@
 #include "AppShell.h"
 #include "SimulationSession.h"
 #include "ViewportRenderer.h"
+#include "AccessoriesSession.h"
 #include "PngWriter.h"
 #include <chrono>
 #include <cstring>
@@ -59,6 +60,8 @@ struct LaunchOptions {
     int sareePattern = -1, blouseStyle = -1;       // --saree-pattern N, --blouse-style N
     bool inspect = false, attachments = false;     // --inspect (flat saree pattern), --attachments
     std::string accessory;
+    std::string wearableAccessory, accessoriesFile;
+    bool accessoriesTab = false, accessoriesWireframe = false;
     bool legacyOutfit = false, noPetticoat = false, hideSaree = false, syncOutfit = false, outfitTab = false, collisionDiagnostics = false, noFoldShading = false, collapseStudio = false;
     std::string footwear, sock, footwearFile;
     bool footwearSimulate = false, hideLeftFoot = false, hideRightFoot = false, hideSole = false, footwearCollision = false, footwearMeasure = false, footwearWireframe = false, footwearTab = false;
@@ -132,6 +135,15 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
         else if (a == "--collision-diagnostics") o.collisionDiagnostics = true;
         else if (a == "--no-fold-shading") o.noFoldShading = true;
         else if (a == "--collapse-studio") o.collapseStudio = true;
+        else if (a == "--accessories-tab") o.accessoriesTab = true;
+        else if (a == "--accessories-file") o.accessoriesFile = next();
+        else if (a == "--wearable-accessory") o.wearableAccessory = next();
+        else if (a == "--accessories-wireframe") o.accessoriesWireframe = true;
+    }
+    if (o.wearableAccessory.empty() && !o.accessory.empty()) {
+        if (clo3d::accessoryKindFromKey(o.accessory) != clo3d::AccessoryKind::None) {
+            o.wearableAccessory = o.accessory;
+        }
     }
     return o;
 }
@@ -231,6 +243,28 @@ int main(int argc, char** argv) {
     footwear.display().showMeasurements = launch.footwearMeasure;
     footwear.display().wireframe = launch.footwearWireframe;
     bool footwearSimStarted = false;
+
+    // Accessories: independent session for wearable accessories (ACCESSORIES_ARCHITECTURE.md).
+    clo3d::ui::AccessoriesSession accessories;
+    accessories.initialize(simulation.character());
+    appShell.setAccessories(&accessories);
+    viewportRenderer.setAccessories(&accessories);
+    appShell.showAccessoriesTab(launch.accessoriesTab);
+    if (!launch.accessoriesFile.empty()) {
+        std::string msg;
+        if (!accessories.loadDefinitions(launch.accessoriesFile, msg)) { std::cerr << msg << "\n"; return 2; }
+    } else if (!launch.wearableAccessory.empty()) {
+        auto kind = clo3d::accessoryKindFromKey(launch.wearableAccessory);
+        if (kind != clo3d::AccessoryKind::None) {
+            accessories.apply({clo3d::AccessoryDefinition::make(kind)});
+        }
+    }
+    if (!launch.outfit.empty()) {
+        std::string msg;
+        if (!accessories.applyFromOutfit(launch.outfit, msg)) std::cerr << msg << "\n";
+        else if (!msg.empty()) std::cout << msg << "\n";
+    }
+    accessories.display().wireframe = launch.accessoriesWireframe;
 
     // ── Launch options (automation / smoke testing) ─────────────────────────
     if (launch.view3d) appShell.setViewportMode3D();
@@ -336,6 +370,7 @@ int main(int argc, char** argv) {
         footwear.attachGarment(simulation.cpuSolver(), simulation.motion());
         simulation.advance(frameDt);
         footwear.advance(frameDt, simulation.motion(), simulation.bodyMesh());
+        accessories.advance(frameDt, simulation.motion(), simulation.bodyMesh());
         if (launch.footwearSimulate && !footwearSimStarted && footwear.hasSock() && !preparing) { footwear.simulate(simulation.motion(), simulation.bodyMesh()); footwearSimStarted = true; }
 
         ImGui_ImplOpenGL3_NewFrame();

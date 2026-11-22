@@ -71,3 +71,51 @@ The shared files touched at integration are `CMakeLists.txt`, `SimulationSession
 3. Earrings: measure lobe geometry first; stud on a lobe surface frame.
 4. Metal-link watch bracelet (linked category).
 5. Beanie, through the cloth path, as a separate flexible-headwear type.
+
+---
+
+## 6. Second session (2026-11-12): milestone status
+§1–§5 above are the first-session plan and are kept as written.
+
+| Milestone | State | Evidence |
+|---|---|---|
+| A. Visual verification | Done (software preview, not the desktop renderer). Four construction defects found and fixed. | Validation §8; 62 images in `images/accessories/` |
+| B. Full project regression | Configure 0. Build exit 2: only `clo3d_desktop` fails, a baseline `main.cpp` error. CTest 104/106; the 2 Not Run are the desktop smoke tests. Accessory label 18/18. | Validation §9 |
+| C. Accessory layering | Implemented: detection, monitor, and fit-priority resolution (cap temple channel, bangle shift). Default outfits have 0 contacts in all clips. Two configurations are unresolved in 2 clips and reported. | Validation §10 |
+| D. Product strictness | Investigated without changing any threshold. No product moved from named exceedances to strict. Results and negative experiments are recorded. | Motion Matrix §5–§6 |
+| E. Bracelets | Rigid bangle built: strict against its declared limits, both wrists, rigidly carried. **Linked bracelet not built.** | Validation §11 |
+| F. Earrings | Assessed: a free lobe flap exists, but its thickness is too irregular to call reliable. **Not built.** | Research §5.2, Validation §12 |
+| G. Other accessories | Not started | — |
+
+### 6.1 New and changed files (second session, uncommitted)
+**New:**
+- `cpp/accessories/AccessoryLayering.h`
+- `cpp/accessories/Bracelet.h`
+- `cpp/accessories/tests/AccessoryPreview.h`
+- `cpp/accessories/tests/accessory_preview.cpp`
+- `cpp/accessories/tests/test_accessory_layering.cpp`
+- `cpp/accessories/tests/test_bangle.cpp`
+- `docs/engineering/images/accessories/*.png` (62)
+
+**Changed** (all inside the accessory module and its docs):
+- `AccessoryAttachment.h`, `AccessoryInstance.h`, `AccessoryFactory.h`, `AccessoryDefinition.h`, `AccessoryTypes.h`, `AccessorySerializer.h`
+- `Spectacles.h`, `Wristwatch.h`, `Ring.h`, `Necklace.h`, `Cap.h`
+- `CMakeLists.txt` (module), `tests/test_accessory_motion.cpp`, `tests/accessory_motion_known_limitations.inc`
+- the five `ACCESSORIES_*.md` documents
+
+**Unchanged:** the root `CMakeLists.txt`, `apps/`, `cpp/rendering`, `cpp/avatar`, `cpp/physics`, `cpp/footwear`, and the integration patch (still not applied).
+
+### 6.2 New CTests
+- `test_bangle`
+- `test_accessory_layering` (3600 s timeout)
+- `test_accessory_motion_bangle_left`, `test_accessory_motion_bangle_right`
+
+Diagnostic switches (gated runs set none of them): `LAYERING_COMBO=<substring>`, plus the existing `ACCESSORY_MOTION_CLIP` and `ACCESSORY_MOTION_NO_CORRECTIVES`.
+
+### 6.3 Next work, in order
+1. **Necklace cost.** Profile the 80 × 16 constraint sweeps and the link-mesh rebuild, which are about 4 of the 7 ms. Candidates: fewer iterations with a better solver (e.g. alternating direct passes), and rebuilding the link mesh only when rendered.
+2. **Layering cost** (2.8–5.0 ms/frame). Skip pairs whose bounding boxes are far, and reuse distance structures for skinned parts across frames.
+3. **Watch lug gap.** Needs a decision on how the strap end is joined to the case. Blending it to the case would hide the measured mismatch, so it requires an explicit, separately measured strap-strain metric first.
+4. **Linked bracelet**, after item 1 (chain cost).
+5. **Earrings:** only if a finer ear mesh or a thickness-robust lobe frame becomes available.
+6. **Beanie** (flexible headwear, garment-like construction), as a separate product family.

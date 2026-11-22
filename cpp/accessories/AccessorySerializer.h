@@ -134,14 +134,14 @@ private:
                      {"lens_shape", s.lensShape}, {"rim_width", s.rimWidth}, {"rim_depth", s.rimDepth}, {"temple_width", s.templeWidth}, {"temple_height", s.templeHeight},
                      {"pantoscopic_tilt_deg", s.pantoscopicTiltDeg}, {"face_form_deg", s.faceFormDeg}, {"lens_centre_below_sellion", s.lensCentreBelowSellion},
                      {"vertical_offset", s.verticalOffset}, {"depth_offset", s.depthOffset}, {"front_clearance", s.frontClearance}, {"pad_clearance", s.padClearance},
-                     {"temple_clearance", s.templeClearance}, {"drop_angle_deg", s.dropAngleDeg}, {"bridge_arch", s.bridgeArch}, {"lenses", s.lenses}};
+                     {"temple_clearance", s.templeClearance}, {"drop_angle_deg", s.dropAngleDeg}, {"bridge_arch", s.bridgeArch}, {"lenses", s.lenses}, {"temple_hug", s.templeHug}};
                 break;
             }
             case AccessoryKind::Wristwatch: {
                 const WristwatchParams& s = d.watch;
                 p = {{"case_shape", watchCaseShapeKey(s.caseShape)}, {"case_diameter", s.caseDiameter}, {"case_thickness", s.caseThickness}, {"bezel_width", s.bezelWidth},
                      {"strap_width", s.strapWidth}, {"strap_thickness", s.strapThickness}, {"strap_clearance", s.strapClearance}, {"case_clearance", s.caseClearance},
-                     {"wrist_offset", s.wristOffset}, {"rotation_deg", s.rotationDeg}, {"hour_hand_deg", s.hourHandDeg}, {"minute_hand_deg", s.minuteHandDeg}};
+                     {"wrist_offset", s.wristOffset}, {"rotation_deg", s.rotationDeg}, {"hour_hand_deg", s.hourHandDeg}, {"minute_hand_deg", s.minuteHandDeg}, {"lug_lead_out", s.lugLeadOut}, {"strap_smoothing", s.strapSmoothing}};
                 break;
             }
             case AccessoryKind::Ring: {
@@ -154,14 +154,19 @@ private:
                 const NecklaceParams& s = d.necklace;
                 p = {{"style", necklaceStyleKey(s.style)}, {"length", s.length}, {"link_pitch", s.linkPitch}, {"wire_radius", s.wireRadius}, {"clearance", s.clearance},
                      {"pendant", s.pendant}, {"pendant_size", s.pendantSize}, {"bail_length", s.bailLength}, {"settle_seconds", s.settleSeconds},
-                     {"substeps", s.substeps}, {"iterations", s.iterations}, {"damping", s.damping}, {"friction", s.friction}};
+                     {"substeps", s.substeps}, {"iterations", s.iterations}, {"damping", s.damping}, {"friction", s.friction}, {"contact_radius", s.contactRadius}};
                 break;
             }
             case AccessoryKind::Cap: {
                 const CapParams& s = d.cap;
                 p = {{"band_height_above_brow", s.bandHeightAboveBrow}, {"band_tilt_deg", s.bandTiltDeg}, {"band_ease", s.bandEase}, {"crown_ease", s.crownEase},
                      {"shell_thickness", s.shellThickness}, {"brim_length", s.brimLength}, {"brim_half_angle_deg", s.brimHalfAngleDeg}, {"brim_curve", s.brimCurve},
-                     {"brim_tilt_deg", s.brimTiltDeg}, {"brim_thickness", s.brimThickness}, {"button", s.button}};
+                     {"brim_tilt_deg", s.brimTiltDeg}, {"brim_thickness", s.brimThickness}, {"button", s.button}, {"temple_channel_depth", s.templeChannelDepth}, {"temple_channel_width", s.templeChannelWidth}};
+                break;
+            }
+            case AccessoryKind::Bangle: {
+                const BangleParams& s = d.bangle;
+                p = {{"band_width", s.bandWidth}, {"band_thickness", s.bandThickness}, {"clearance", s.clearance}, {"wrist_offset", s.wristOffset}, {"crown", s.crown}};
                 break;
             }
             default: break;
@@ -195,7 +200,7 @@ private:
                     rd(p, "temple_height", s.templeHeight); rd(p, "pantoscopic_tilt_deg", s.pantoscopicTiltDeg); rd(p, "face_form_deg", s.faceFormDeg);
                     rd(p, "lens_centre_below_sellion", s.lensCentreBelowSellion); rd(p, "vertical_offset", s.verticalOffset); rd(p, "depth_offset", s.depthOffset);
                     rd(p, "front_clearance", s.frontClearance); rd(p, "pad_clearance", s.padClearance); rd(p, "temple_clearance", s.templeClearance);
-                    rd(p, "drop_angle_deg", s.dropAngleDeg); rd(p, "bridge_arch", s.bridgeArch); rd(p, "lenses", s.lenses);
+                    rd(p, "drop_angle_deg", s.dropAngleDeg); rd(p, "bridge_arch", s.bridgeArch); rd(p, "lenses", s.lenses); rd(p, "temple_hug", s.templeHug);
                     break;
                 }
                 case AccessoryKind::Wristwatch: {
@@ -203,7 +208,7 @@ private:
                     if (p.contains("case_shape")) s.caseShape = watchCaseShapeFromKey(p.at("case_shape").get<std::string>());
                     rd(p, "case_diameter", s.caseDiameter); rd(p, "case_thickness", s.caseThickness); rd(p, "bezel_width", s.bezelWidth); rd(p, "strap_width", s.strapWidth);
                     rd(p, "strap_thickness", s.strapThickness); rd(p, "strap_clearance", s.strapClearance); rd(p, "case_clearance", s.caseClearance);
-                    rd(p, "wrist_offset", s.wristOffset); rd(p, "rotation_deg", s.rotationDeg); rd(p, "hour_hand_deg", s.hourHandDeg); rd(p, "minute_hand_deg", s.minuteHandDeg);
+                    rd(p, "wrist_offset", s.wristOffset); rd(p, "rotation_deg", s.rotationDeg); rd(p, "hour_hand_deg", s.hourHandDeg); rd(p, "minute_hand_deg", s.minuteHandDeg); rd(p, "lug_lead_out", s.lugLeadOut); rd(p, "strap_smoothing", s.strapSmoothing);
                     break;
                 }
                 case AccessoryKind::Ring: {
@@ -218,14 +223,19 @@ private:
                     if (p.contains("style")) s.style = necklaceStyleFromKey(p.at("style").get<std::string>());
                     rd(p, "length", s.length); rd(p, "link_pitch", s.linkPitch); rd(p, "wire_radius", s.wireRadius); rd(p, "clearance", s.clearance);
                     rd(p, "pendant", s.pendant); rd(p, "pendant_size", s.pendantSize); rd(p, "bail_length", s.bailLength); rd(p, "settle_seconds", s.settleSeconds);
-                    rd(p, "substeps", s.substeps); rd(p, "iterations", s.iterations); rd(p, "damping", s.damping); rd(p, "friction", s.friction);
+                    rd(p, "substeps", s.substeps); rd(p, "iterations", s.iterations); rd(p, "damping", s.damping); rd(p, "friction", s.friction); rd(p, "contact_radius", s.contactRadius);
                     break;
                 }
                 case AccessoryKind::Cap: {
                     CapParams& s = d.cap;
                     rd(p, "band_height_above_brow", s.bandHeightAboveBrow); rd(p, "band_tilt_deg", s.bandTiltDeg); rd(p, "band_ease", s.bandEase); rd(p, "crown_ease", s.crownEase);
                     rd(p, "shell_thickness", s.shellThickness); rd(p, "brim_length", s.brimLength); rd(p, "brim_half_angle_deg", s.brimHalfAngleDeg);
-                    rd(p, "brim_curve", s.brimCurve); rd(p, "brim_tilt_deg", s.brimTiltDeg); rd(p, "brim_thickness", s.brimThickness); rd(p, "button", s.button);
+                    rd(p, "brim_curve", s.brimCurve); rd(p, "brim_tilt_deg", s.brimTiltDeg); rd(p, "brim_thickness", s.brimThickness); rd(p, "button", s.button); rd(p, "temple_channel_depth", s.templeChannelDepth); rd(p, "temple_channel_width", s.templeChannelWidth);
+                    break;
+                }
+                case AccessoryKind::Bangle: {
+                    BangleParams& s = d.bangle;
+                    rd(p, "band_width", s.bandWidth); rd(p, "band_thickness", s.bandThickness); rd(p, "clearance", s.clearance); rd(p, "wrist_offset", s.wristOffset); rd(p, "crown", s.crown);
                     break;
                 }
                 default: break;

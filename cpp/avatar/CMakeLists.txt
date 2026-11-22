@@ -17,4 +17,10 @@ if(BUILD_TESTING)
     add_executable(test_character_rig tests/test_character_rig.cpp)
     target_link_libraries(test_character_rig PRIVATE clo3d_avatar clo3d_geometry)
     add_test(NAME test_character_rig COMMAND test_character_rig)
+
+    # SMPL avatar deformation validation (SMPL_AVATAR_DEFORMATION_VALIDATION.md): surface deformation gradient, skin-weight
+    # data, rigid invariance, bilateral symmetry, clip continuity, hip-flexion sweep.
+    add_executable(test_smpl_surface_deformation tests/test_smpl_surface_deformation.cpp)
+    target_link_libraries(test_smpl_surface_deformation PRIVATE clo3d_avatar clo3d_geometry)
+    add_test(NAME test_smpl_surface_deformation COMMAND test_smpl_surface_deformation)
 endif()

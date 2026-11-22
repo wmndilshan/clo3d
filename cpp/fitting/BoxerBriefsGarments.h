@@ -37,6 +37,16 @@ struct BoxerBriefsStyle {
     float hemBandHeight = 0.02f;
     float gussetDrop = 0.012f;        // gusset centre placed this far below the crotch point
     bool bandOnBody = true;           // elastic waistband bound at the cloth offset from the body (as the briefs)
+    // Directional knit material and panel grain parameters
+    bool useOrthotropicKnit = false;
+    bool useAlternativeElasticWaistband = false; // true = Material B2 (woven elastic webbing), false = Material B1 (baseline self-fabric loop)
+    FabricTensileCurve courseCurve;
+    FabricTensileCurve waleCurve;
+    float courseStretchStiffness = 1500.0f;
+    float waleStretchStiffness = 1500.0f;
+    float shearStiffness = 250.0f;
+    float courseBending = 4e-6f;
+    float waleBending = 4e-6f;
     static TrouserStyle trouserDefaults() {
         TrouserStyle s;
         s.name = "Boxer briefs";
@@ -170,8 +180,71 @@ public:
         }
         addDetails(g);
         FabricPresets::apply(FabricPresets::get(st.trouser.fabric), g.sim);
+        if (st.useOrthotropicKnit) {
+            g.sim.orthotropic = true;
+            g.sim.stretchWale = st.waleStretchStiffness;
+            g.sim.stretchCourse = st.courseStretchStiffness;
+            g.sim.shearStiffness = st.shearStiffness;
+            g.sim.bendingWale = st.waleBending;
+            g.sim.bendingCourse = st.courseBending;
+            g.sim.waleCurve = st.waleCurve;
+            g.sim.courseCurve = st.courseCurve;
+
+            // Panel grain direction vectors (BoxerBriefsBlock: 8 panels)
+            g.sim.panelGrainDirUV = {
+                Vec2(0.0f, 1.0f), // 0: FL (wale runs vertically along leg)
+                Vec2(0.0f, 1.0f), // 1: FR (wale runs vertically along leg)
+                Vec2(0.0f, 1.0f), // 2: BL (wale runs vertically along leg)
+                Vec2(0.0f, 1.0f), // 3: BR (wale runs vertically along leg)
+                Vec2(0.0f, 1.0f), // 4: Gusset (wale runs longitudinally)
+                Vec2(0.0f, 1.0f), // 5: Waistband (wale runs across height, course along circumference)
+                Vec2(0.0f, 1.0f), // 6: Hem band L (wale runs across height, course along hem)
+                Vec2(0.0f, 1.0f)  // 7: Hem band R
+            };
+
+            if (st.useAlternativeElasticWaistband) {
+                // Material 0: Body jersey (Material A: single jersey)
+                ClothSimSettings::PhysicalMaterial bodyMat;
+                bodyMat.density = 0.16f;
+                bodyMat.stretchWale = st.waleStretchStiffness;
+                bodyMat.stretchCourse = st.courseStretchStiffness;
+                bodyMat.shearStiffness = st.shearStiffness;
+                bodyMat.bendingWale = st.waleBending;
+                bodyMat.bendingCourse = st.courseBending;
+                bodyMat.orthotropic = true;
+                bodyMat.waleCurve = st.waleCurve;
+                bodyMat.courseCurve = st.courseCurve;
+
+                // Material 1: Waistband elastic webbing (Material B2)
+                ClothSimSettings::PhysicalMaterial bandMat;
+                bandMat.density = 0.25f;
+                bandMat.stretchStiffness = 3500.0f;
+                bandMat.stretchWale = 3500.0f;
+                bandMat.stretchCourse = 3500.0f;
+                bandMat.shearStiffness = 500.0f;
+                bandMat.bendingStiffness = 2e-5f;
+                bandMat.bendingWale = 2e-5f;
+                bandMat.bendingCourse = 2e-5f;
+                bandMat.orthotropic = false;
+
+                g.sim.materials = {bodyMat, bandMat};
+
+                const size_t nt = g.sewn.flatMesh.indices.size() / 3;
+                g.sewn.triangleMaterial.assign(nt, 0);
+                for (size_t t = 0; t < nt; ++t) {
+                    uint32_t v0 = g.sewn.flatMesh.indices[3 * t];
+                    if (v0 < g.sewn.vertexPanel.size() && g.sewn.vertexPanel[v0] == 5) {
+                        g.sewn.triangleMaterial[t] = 1;
+                    }
+                }
+            }
+        }
         g.sim.postCollisionSeamPasses = 1;            // as the trousers
-        g.sim.bodyFrictionSubstepReference = false;   // not evaluated
+        // Corrected body friction reference (2026-11-21, BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 14): the legacy one drags the
+        // contact cloth against the body motion every frame. Accurate: Spin penetrating 3.6% -> 1.5% and seam gap 15.9 -> 3.3 mm, stretch p95
+        // lower in 7/11 clips; Interactive: Spin penetrating 4.1% -> 1.7%, p95 lower in 9/11. No row newly out of limits
+        // (GARMENT_BODY_FRICTION_ROLLOUT.md rule). Static fits are unaffected (still body). Stretch still exceeds 20% in all clips.
+        g.sim.bodyFrictionSubstepReference = true;
         g.fit.bandEdges = {"Waistband Top"};
         g.fit.bindBandAtStart = true;
         g.fit.bandMaxOffset = st.bandOnBody ? g.sim.thickness : 0.03f;

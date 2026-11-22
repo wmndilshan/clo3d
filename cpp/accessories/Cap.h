@@ -30,6 +30,10 @@ struct CapParams {
     float brimTiltDeg = 8.0f;             // brim pitched down
     float brimThickness = 0.0025f;
     bool button = true;
+    // Temple channel: when spectacles are worn under the cap (fit priority: spectacles first), the band and crown get extra ease where
+    // the temples pass, up to `templeChannelDepth` and fading to 0 at `templeChannelWidth` from the temple. Inactive without obstacles.
+    float templeChannelDepth = 0.008f;
+    float templeChannelWidth = 0.016f;
     bool operator==(const CapParams&) const = default;
 
     std::string validate() const {
@@ -39,14 +43,37 @@ struct CapParams {
         if (!in(shellThickness, 0.0005f, 0.005f)) return "shell thickness outside 0.5-5 mm";
         if (!in(brimLength, 0.0f, 0.12f) || !in(brimHalfAngleDeg, 30.0f, 90.0f) || !in(brimCurve, 0.0f, 0.05f) || !in(brimTiltDeg, -10.0f, 30.0f)) return "brim out of range";
         if (!in(brimThickness, 0.001f, 0.008f)) return "brim thickness out of range";
+        if (!in(templeChannelDepth, 0.0f, 0.015f) || !in(templeChannelWidth, 0.002f, 0.04f)) return "temple channel out of range";
         return {};
     }
 };
 
 class CapFactory {
 public:
+    // Closed band between two row-major grids (rows x cols, each row a closed loop): outer surface, inner surface, and rims joining
+    // them at the first and last rows. Winding is consistent; appendOriented fixes the global sign.
+    static GarmentMesh closedBand(const std::vector<Vec3>& outer, const std::vector<Vec3>& inner, int rows, int cols) {
+        GarmentMesh m;
+        m.vertices = outer;
+        m.vertices.insert(m.vertices.end(), inner.begin(), inner.end());
+        const uint32_t off = static_cast<uint32_t>(outer.size());
+        auto o = [&](int r, int c) { return static_cast<uint32_t>(r * cols + (c % cols)); };
+        for (int r = 0; r + 1 < rows; ++r)
+            for (int c = 0; c < cols; ++c) {
+                m.indices.insert(m.indices.end(), {o(r, c), o(r, c + 1), o(r + 1, c + 1), o(r, c), o(r + 1, c + 1), o(r + 1, c)});
+                m.indices.insert(m.indices.end(), {off + o(r, c), off + o(r + 1, c + 1), off + o(r, c + 1), off + o(r, c), off + o(r + 1, c), off + o(r + 1, c + 1)});
+            }
+        const int t = rows - 1;
+        for (int c = 0; c < cols; ++c) {
+            m.indices.insert(m.indices.end(), {o(0, c + 1), o(0, c), off + o(0, c), o(0, c + 1), off + o(0, c), off + o(0, c + 1)});
+            m.indices.insert(m.indices.end(), {o(t, c), o(t, c + 1), off + o(t, c + 1), o(t, c), off + o(t, c + 1), off + o(t, c)});
+        }
+        m.uvs.assign(m.vertices.size(), Vec2(0.0f));
+        return m;
+    }
+
     static AccessoryAssembly build(const CapParams& p, const GarmentMesh& bind, const CharacterRig& rig, const AccessoryMaterialSlot& fabric,
-                                   const AccessoryMaterialSlot& accent) {
+                                   const AccessoryMaterialSlot& accent, const std::vector<Vec3>* obstacles = nullptr) {
         namespace g = accessory_geometry;
         AccessoryAssembly A;
         A.kind = AccessoryKind::Cap;
@@ -77,6 +104,16 @@ public:
             return h.hit ? h.point : O + d * 0.1f;
         };
         auto ease = [&](float phi) { return p.bandEase + (p.crownEase - p.bandEase) * std::sin(phi); };
+        float channelMax = 0.0f;
+        auto channel = [&](const Vec3& s) {
+            if (!obstacles || obstacles->empty() || p.templeChannelDepth <= 0.0f) return 0.0f;
+            float dmin = 1e9f;
+            for (const Vec3& o : *obstacles) dmin = std::min(dmin, glm::length(o - s));
+            const float x = std::clamp(1.0f - dmin / p.templeChannelWidth, 0.0f, 1.0f);
+            const float e = p.templeChannelDepth * x * x * (3.0f - 2.0f * x);
+            channelMax = std::max(channelMax, e);
+            return e;
+        };
         std::vector<Vec3> outer, inner;
         const float phiMax = glm::radians(84.0f);
         for (int r = 0; r < rows; ++r) {
@@ -85,8 +122,9 @@ public:
                 const float theta = 2.0f * g::kPi * c / cols;
                 const Vec3 d = dirAt(theta, phi);
                 const Vec3 s = scalp(d);
-                outer.push_back(s + d * (ease(phi) + p.shellThickness));
-                inner.push_back(s + d * ease(phi));
+                const float ch = channel(s);
+                outer.push_back(s + d * (ease(phi) + ch + p.shellThickness));
+                inner.push_back(s + d * (ease(phi) + ch));
             }
         }
         // Apex: average of the top row, pushed to the ray straight up.
@@ -128,14 +166,24 @@ public:
             g::transform(b, M);
             g::appendOriented(button.bind, std::move(b));
         }
-        // Sweatband: inside the band edge, 25 mm tall, between the shell's inner surface and the head.
+        // Sweatband: a closed band following the scalp from the band line up about 25 mm, between 30 % and 90 % of the band ease off the
+        // scalp, i.e. inside the crown's inner surface. (The first version extruded the band-line loop straight up 25 mm; the head
+        // narrows above the band line, so that band came out through the crown: visual review, ACCESSORIES_VALIDATION.md section 8.)
         {
-            std::vector<Vec3> path;
-            for (int c = 0; c < cols; ++c) {
-                const Vec3 d = dirAt(2.0f * g::kPi * c / cols, 0.0f);
-                path.push_back(inner[c] - d * (0.5f * std::max(p.bandEase, 0.0012f)) + up * 0.0125f);
+            const int srows = 5;
+            const float phiS = std::atan(0.025f / 0.09f);
+            std::vector<Vec3> so, si;
+            for (int r = 0; r < srows; ++r) {
+                const float phi = phiS * r / (srows - 1);
+                for (int c = 0; c < cols; ++c) {
+                    const Vec3 d = dirAt(2.0f * g::kPi * c / cols, phi);
+                    const Vec3 s = scalp(d);
+                    const float ch = channel(s);
+                    so.push_back(s + d * (0.9f * p.bandEase + ch));
+                    si.push_back(s + d * (std::max(0.3f * p.bandEase, 0.0003f) + ch));
+                }
             }
-            g::appendOriented(sweat.bind, g::sweep(path, g::roundedRectProfile(0.025f, std::max(0.6f * p.bandEase, 0.0008f), 0.0003f, 1), true, up, true));
+            g::appendOriented(sweat.bind, closedBand(so, si, srows, cols));
         }
         // Brim: slab from the band edge outward over the front.
         if (p.brimLength > 0.0f) {
@@ -188,7 +236,7 @@ public:
         for (int k = 0; k < 4; ++k) if (A.frame.weights.joint[k] == kHead) wHead += A.frame.weights.weight[k];
         const float size = band->hullPerimeter;
         A.fit = {{"band_head_circumference", size, "m"}, {"cap_size_cm", std::round(size * 100.0f + 2.0f * g::kPi * (p.bandEase) * 100.0f), "cm"},
-                 {"crown_height", glm::dot(apexO - O, up), "m"}, {"front_weight_head", wHead, ""}};
+                 {"crown_height", glm::dot(apexO - O, up), "m"}, {"front_weight_head", wHead, ""}, {"temple_channel_max_extra_ease", channelMax, "m"}};
         A.trackers.push_back(SurfaceTracker::make(head, bind, outer[0], "band_front"));
         A.trackers.push_back(SurfaceTracker::make(head, bind, outer[cols / 2], "band_back"));
         A.trackers.push_back(SurfaceTracker::make(head, bind, outer[cols / 4], "band_left"));

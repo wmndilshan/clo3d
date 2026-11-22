@@ -105,6 +105,7 @@ add_subdirectory(cpp/temporal)
 add_subdirectory(cpp/physics)
 add_subdirectory(cpp/fitting)
 add_subdirectory(cpp/footwear)
+add_subdirectory(cpp/accessories)
 add_subdirectory(cpp/network)
 
 add_subdirectory(apps/desktop)

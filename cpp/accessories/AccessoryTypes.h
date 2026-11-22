@@ -7,7 +7,7 @@
 
 namespace clo3d {
 
-enum class AccessoryKind : uint8_t { None = 0, Spectacles, Wristwatch, Ring, Necklace, Cap, Count };
+enum class AccessoryKind : uint8_t { None = 0, Spectacles, Wristwatch, Ring, Necklace, Cap, Bangle, Count };
 inline constexpr int kAccessoryKindCount = static_cast<int>(AccessoryKind::Count);
 
 // Construction category. Rigid: every part moves with one rigid frame. Linked: rigid elements joined by constraints (chains).
@@ -33,6 +33,7 @@ inline const char* accessoryKindKey(AccessoryKind k) {
         case AccessoryKind::Ring: return "ring";
         case AccessoryKind::Necklace: return "necklace";
         case AccessoryKind::Cap: return "cap";
+        case AccessoryKind::Bangle: return "bangle";
         default: return "none";
     }
 }
@@ -43,6 +44,7 @@ inline const char* accessoryKindName(AccessoryKind k) {
         case AccessoryKind::Ring: return "Ring";
         case AccessoryKind::Necklace: return "Necklace";
         case AccessoryKind::Cap: return "Baseball cap";
+        case AccessoryKind::Bangle: return "Bangle";
         default: return "None";
     }
 }

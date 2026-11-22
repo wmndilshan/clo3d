@@ -39,6 +39,10 @@ struct NecklaceParams {
     int iterations = 80;            // Gauss-Seidel sweeps per sub-step; link strain falls with iterations (13.6 % at 12, 1.5 % at 100, walk)
     float damping = 0.02f;          // velocity fraction removed per sub-step
     float friction = 0.4f;          // tangential velocity fraction removed on contact
+    // Contact neighbourhood: body triangles within this distance of the Neck joint (bind space) form the chain's collider; 0 = the whole
+    // neck/torso segments. Smaller collider = cheaper refit per sub-step. test_accessory_motion measures the chain's closest approach
+    // to this boundary and its penetration against the FULL region.
+    float contactRadius = 0.22f;
     bool operator==(const NecklaceParams&) const = default;
 
     std::string validate() const {
@@ -50,6 +54,7 @@ struct NecklaceParams {
         if (!in(pendantSize, 0.004f, 0.04f) || !in(bailLength, 0.002f, 0.02f)) return "pendant size out of range";
         if (!in(settleSeconds, 0.2f, 10.0f) || substeps < 1 || substeps > 64 || iterations < 1 || iterations > 100) return "solver settings out of range";
         if (!in(damping, 0.0f, 0.5f) || !in(friction, 0.0f, 1.0f)) return "damping or friction out of range";
+        if (!(contactRadius == 0.0f || in(contactRadius, 0.12f, 0.6f))) return "contact radius outside 120-600 mm";
         return {};
     }
 };
@@ -147,7 +152,9 @@ public:
         if (const std::string e = p.validate(); !e.empty()) { A.error = "necklace: " + e; return A; }
         BodyRegion body;
         A.contactJoints = contactJoints();
-        if (!body.build(bind, rig, A.contactJoints)) { A.error = "necklace: no neck surface"; return A; }
+        A.contactCentre = rig.restJoints[kNeck];
+        A.contactRadius = p.contactRadius;
+        if (!body.build(bind, rig, A.contactJoints, A.contactCentre, A.contactRadius)) { A.error = "necklace: no neck surface"; return A; }
         const Vec3 neck = rig.restJoints[kNeck];
         // Start: horizontal ellipse of the chain's length, 4 cm above the Neck joint, centred on the neck section there.
         const float y0 = neck.y + 0.04f;

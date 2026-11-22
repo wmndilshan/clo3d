@@ -248,6 +248,7 @@ int main(int argc, char** argv) {
     // gravityScale=s scales gravity during the fit (diagnostic: how much of the stretch is hanging load).
     bool mirrorAudit = false, swapSides = false, symMesh = false, reverseOrder = false, waistAudit = false;
     float gravityScale = 1.0f;
+    float fitAbduction = -1.0f;   // fitAbduction=a: fit in a diagnostic legs-apart pose (legsApartPose) instead of the trouser fitting pose
     int fitSteps = 0;
     for (int a = 1; a < argc; ++a) {
         const std::string kv = argv[a];
@@ -257,6 +258,7 @@ int main(int argc, char** argv) {
         if (key == "dump") { dumpPath = kv.substr(eq + 1); continue; }
         if (key == "mesh") { meshPath = kv.substr(eq + 1); continue; }
         if (key == "mirrorAudit") { mirrorAudit = kv.substr(eq + 1) != "0"; continue; }
+        if (key == "fitAbduction") { fitAbduction = std::stof(kv.substr(eq + 1)); std::printf("DIAGNOSTIC fitting pose: hips abducted %.3f rad (registered: %.3f)\n", fitAbduction, ProceduralClipLibrary::kTrouserFitAbduction); continue; }
         if (key == "waistAudit") { waistAudit = kv.substr(eq + 1) != "0"; continue; }
         if (key == "gravityScale") { gravityScale = std::stof(kv.substr(eq + 1)); std::printf("DIAGNOSTIC gravityScale=%.2f (the registered fit uses 1)\n", gravityScale); continue; }
         if (key == "fitSteps") { fitSteps = std::stoi(kv.substr(eq + 1)); std::printf("DIAGNOSTIC fitSteps=%d (the registered fit uses the default)\n", fitSteps); continue; }
@@ -375,7 +377,9 @@ int main(int argc, char** argv) {
     DeformableBodyCollider collider;
     CLO3D_CHECK(buildBodyCollider(collider, body, true));
     CLO3D_CHECK(g.fitPoseClip == MotionController::kTrouserFitClip);
-    poseCollider(body, collider, g.fitPoseClip);
+    const NamedClip diagnosticPose = legsApartPose(body, std::max(0.0f, fitAbduction));
+    const NamedClip* fitPose = fitAbduction >= 0.0f ? &diagnosticPose : nullptr;
+    poseCollider(body, collider, g.fitPoseClip, fitPose);
     if (fitSteps > 0) g.fit.maxSteps = fitSteps;
     if (symMesh) {
         g.sewn = mirrorMeshedRight(g.sewn, g.pattern);
@@ -430,7 +434,7 @@ int main(int argc, char** argv) {
             }
             MotionController mc;
             mc.initialize(body.renderMesh, body.rig);
-            mc.holdClipPose(g.fitPoseClip);
+            holdFitPose(mc, g.fitPoseClip, fitPose);
             GarmentMesh posed;
             mc.deformMesh(body.renderMesh, posed);
             if (FILE* f = std::fopen((meshPath + "_body.obj").c_str(), "w")) {
@@ -596,7 +600,7 @@ int main(int argc, char** argv) {
             auto pct = [](std::vector<float> v, float q) { if (v.empty()) return 0.0f; std::sort(v.begin(), v.end()); return v[static_cast<size_t>(q * (v.size() - 1))]; };
             MotionController mc;
             mc.initialize(body.renderMesh, body.rig);
-            mc.holdClipPose(g.fitPoseClip);
+            holdFitPose(mc, g.fitPoseClip, fitPose);
             GarmentMesh posed;
             mc.deformMesh(body.renderMesh, posed);
             // Convex-hull perimeter of the posed body's plane section at height y (the length a taut ring wraps), points
@@ -937,7 +941,7 @@ int main(int argc, char** argv) {
             {
                 MotionController m;
                 m.initialize(body.renderMesh, body.rig);
-                m.holdClipPose(g.fitPoseClip);
+                holdFitPose(m, g.fitPoseClip, fitPose);
                 GarmentMesh posed;
                 m.deformMesh(body.renderMesh, posed);
                 // Exact plane sections (as BodyLandmarks: every triangle edge crossing the plane), leg segments of each side.
@@ -1004,6 +1008,83 @@ int main(int argc, char** argv) {
     CLO3D_CHECK(hemP90 < 0.030f);         // the same criterion at the hem bands, where the old construction's flap was
     CLO3D_CHECK(fit.strain.p95 < 0.10f);  // the general fit gate (10%)
     CLO3D_CHECK(!g.details.empty() && g.details.anchorsMissed == 0);
+
+    // Body friction reference (2026-11-21, BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 14). The legacy reference
+    // (DeformableBodyCollider substep friction reference off) sees the body move backwards by 7/8 of each frame's motion on
+    // the first substep and drags contact cloth against the motion (GARMENT_BODY_FRICTION_ROLLOUT.md). The boxer briefs are in
+    // contact almost everywhere, so they must use the corrected reference. Check on the fitted garment: the body translates
+    // rigidly (0.5 m/s sideways for 0.5 s, then held 0.5 s). The exact answer is that the garment moves with it: zero net slip
+    // of the cloth relative to the body and no added stretch. The legacy reference leaves the cloth behind.
+    if (argc <= 1) {
+        CLO3D_CHECK(g.sim.bodyFrictionSubstepReference);
+        MotionController mc;
+        mc.initialize(body.renderMesh, body.rig);
+        holdFitPose(mc, g.fitPoseClip, nullptr);
+        GarmentMesh posed = body.renderMesh;
+        mc.deformMesh(body.renderMesh, posed);
+        struct Slip { float mean = 0.0f, p95 = 0.0f, stretchP95 = 0.0f, movingMean = 0.0f, movingP95 = 0.0f; };
+        // Control: the same 60 frames on a still body (the fitted state keeps settling a little; that drift is not slip).
+        std::vector<Vec3> still30, still60;
+        {
+            DeformableBodyCollider still;
+            CLO3D_CHECK(buildBodyCollider(still, body, true));
+            still.update(posed.vertices);
+            still.snapToCurrent();
+            GarmentSimulation sim;
+            sim.copyStateFrom(fitted, still);
+            sim.setSubsteps(8);
+            for (int f = 0; f < 60; ++f) {
+                still.update(posed.vertices);
+                sim.step(1.0f / 60.0f, false);
+                if (f == 29) still30 = sim.solver().positions;
+            }
+            still60 = sim.solver().positions;
+        }
+        auto stats = [&](const GarmentSimulation& sim, const std::vector<Vec3>& control, const Vec3& offset, float& mean, float& p95) {
+            std::vector<float> slip;
+            for (size_t i = 0; i < control.size(); ++i)
+                if (sim.solver().invMass[i] > 0.0f) slip.push_back(glm::length(sim.solver().positions[i] - offset - control[i]));
+            mean = std::accumulate(slip.begin(), slip.end(), 0.0f) / static_cast<float>(std::max<size_t>(slip.size(), 1));
+            const size_t q = static_cast<size_t>(0.95 * (slip.size() - 1));
+            std::nth_element(slip.begin(), slip.begin() + q, slip.end());
+            p95 = slip[q];
+        };
+        auto translate = [&](bool corrected) {
+            DeformableBodyCollider moving;
+            CLO3D_CHECK(buildBodyCollider(moving, body, true));
+            moving.update(posed.vertices);
+            moving.snapToCurrent();
+            GarmentSimulation sim;
+            sim.copyStateFrom(fitted, moving);
+            sim.setSubsteps(8);
+            moving.setSubstepFrictionReference(corrected);   // after copyStateFrom: its hook installation may turn it on
+            const float dt = 1.0f / 60.0f;
+            const Vec3 velocity(0.5f, 0.0f, 0.0f);
+            Vec3 offset(0.0f);
+            std::vector<Vec3> shifted = posed.vertices;
+            Slip s;
+            for (int f = 0; f < 60; ++f) {
+                if (f < 30) offset += velocity * dt;
+                for (size_t i = 0; i < shifted.size(); ++i) shifted[i] = posed.vertices[i] + offset;
+                moving.update(shifted);
+                sim.step(dt, false);
+                if (f == 29) stats(sim, still30, offset, s.movingMean, s.movingP95);   // at the end of the motion
+            }
+            stats(sim, still60, offset, s.mean, s.p95);   // after the hold
+            s.stretchP95 = sim.strain().p95;
+            return s;
+        };
+        const Slip legacy = translate(false), corrected = translate(true);
+        std::printf("METRIC friction_reference_translation garment=boxer_briefs translation_mm=250 (slip relative to the still-body control) "
+                    "legacy_moving_slip_mean_mm=%.2f legacy_moving_slip_p95_mm=%.2f legacy_slip_mean_mm=%.2f legacy_slip_p95_mm=%.2f legacy_stretch_p95=%.4f "
+                    "corrected_moving_slip_mean_mm=%.2f corrected_moving_slip_p95_mm=%.2f corrected_slip_mean_mm=%.2f corrected_slip_p95_mm=%.2f corrected_stretch_p95=%.4f fitted_stretch_p95=%.4f\n",
+                    legacy.movingMean * 1000.0f, legacy.movingP95 * 1000.0f, legacy.mean * 1000.0f, legacy.p95 * 1000.0f, legacy.stretchP95,
+                    corrected.movingMean * 1000.0f, corrected.movingP95 * 1000.0f, corrected.mean * 1000.0f, corrected.p95 * 1000.0f, corrected.stretchP95, fit.strain.p95);
+        // Measured 2026-11-21: lag at the end of the motion, mean 5.66 mm legacy vs 1.90 mm corrected (p95 13.8 vs 6.8 mm).
+        CLO3D_CHECK(corrected.movingMean < 0.5f * legacy.movingMean);   // the defect: the legacy reference drags the garment behind the body
+        CLO3D_CHECK(corrected.movingMean < 0.003f);                     // corrected: the garment travels with the body
+        CLO3D_CHECK(corrected.stretchP95 < fit.strain.p95 + 0.01f);     // and a rigid motion adds no stretch
+    }
     std::puts("PASS: boxer briefs garment");
     return 0;
 }

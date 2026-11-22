@@ -240,10 +240,10 @@ void AppShell::handleViewportCameraInput() {
 void AppShell::renderCharacterStudio(SimulationSession& session) {
     // First use: dock-like placement over the right inspector column so the 3D viewport stays unobstructed.
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    const ImGuiCond cond = showOutfitTab_ ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+    const ImGuiCond cond = (showOutfitTab_ || showAccessoriesTab_) ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - inspectorWidth_ + 4.0f, vp->WorkPos.y + 60.0f), cond);
-    ImGui::SetNextWindowSize(ImVec2(inspectorWidth_ - 8.0f, showOutfitTab_ ? 700.0f : 560.0f), cond);
-    if (showOutfitTab_) ImGui::SetNextWindowCollapsed(false, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(inspectorWidth_ - 8.0f, (showOutfitTab_ || showAccessoriesTab_) ? 700.0f : 560.0f), cond);
+    if (showOutfitTab_ || showAccessoriesTab_) ImGui::SetNextWindowCollapsed(false, ImGuiCond_Always);
     else if (collapseStudioAtStart_) ImGui::SetNextWindowCollapsed(true, ImGuiCond_Always);
     ImGui::Begin("Character & Garment Studio");
     MotionController& motion = session.motion();
@@ -448,6 +448,10 @@ void AppShell::renderCharacterStudio(SimulationSession& session) {
         }
         if (footwear_ && ImGui::BeginTabItem("Footwear", nullptr, showFootwearTab_ ? ImGuiTabItemFlags_SetSelected : 0)) {
             footwearPanel_.render(*footwear_, session.motion(), session.bodyMesh(), camera_, viewOptions_);
+            ImGui::EndTabItem();
+        }
+        if (accessories_ && ImGui::BeginTabItem("Accessories", nullptr, showAccessoriesTab_ ? ImGuiTabItemFlags_SetSelected : 0)) {
+            accessoriesPanel_.render(*accessories_, session.motion(), session.bodyMesh(), camera_, viewOptions_);
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Rendering")) {
@@ -1168,14 +1172,16 @@ void AppShell::renderOutfitTab(SimulationSession& session) {
         ImGui::InputText("File", path, sizeof(path));
         if (ImGui::Button("Save", ImVec2(100, 0))) {
             const bool saved = session.saveOutfit(path, outfitMessage_);
-            // The outfit format writes only its own keys, so the footwear is added afterwards.
+            // The outfit format writes only its own keys, so footwear and accessories are added afterwards.
             if (saved && footwear_) { std::string footwearMessage; if (!footwear_->embedInOutfit(path, footwearMessage)) outfitMessage_ += "; " + footwearMessage; }
+            if (saved && accessories_) { std::string accessoriesMessage; if (!accessories_->embedInOutfit(path, accessoriesMessage)) outfitMessage_ += "; " + accessoriesMessage; }
         }
         ImGui::SameLine();
         if (ImGui::Button("Load", ImVec2(100, 0)) && !session.fitting()) {
             const bool loaded = session.loadOutfit(path, outfitMessage_);
             applyFabricLook(session);
             if (loaded && footwear_) { std::string footwearMessage; if (!footwear_->applyFromOutfit(path, footwearMessage)) outfitMessage_ += "; " + footwearMessage; else if (!footwearMessage.empty()) outfitMessage_ += "; " + footwearMessage; }
+            if (loaded && accessories_) { std::string accessoriesMessage; if (!accessories_->applyFromOutfit(path, accessoriesMessage)) outfitMessage_ += "; " + accessoriesMessage; else if (!accessoriesMessage.empty()) outfitMessage_ += "; " + accessoriesMessage; }
         }
         if (!outfitMessage_.empty()) ImGui::TextWrapped("%s", outfitMessage_.c_str());
     }

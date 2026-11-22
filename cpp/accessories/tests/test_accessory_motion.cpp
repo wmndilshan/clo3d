@@ -3,7 +3,8 @@
 // articulation; it is not a physical calibration.
 //
 // Declared limits, fixed before the first motion measurement (ACCESSORIES_VALIDATION.md):
-//   penetration  - deepest accessory vertex inside its body region: spectacles 1 mm, ring 1 mm, cap 2 mm, watch 2 mm, necklace 2 mm
+//   penetration  - deepest accessory vertex inside its body region: spectacles 1 mm, ring 1 mm, cap 2 mm, watch 2 mm, necklace 2 mm,
+//                  bangle 1 mm (bangle limits, penetration 1 mm and attachment 3 mm, declared in the second session before its first motion run)
 //                  (necklace: particle surface, i.e. distance minus link radius)
 //   attachment   - SurfaceTracker error (accessory point vs the skin it was fitted to, in the accessory frame): spectacles 2 mm, ring 1 mm,
 //                  cap 3 mm, watch case 3 mm
@@ -36,13 +37,14 @@ Limits limitsFor(AccessoryKind k) {
         case AccessoryKind::Cap: return {0.002f, 0.003f};
         case AccessoryKind::Wristwatch: return {0.002f, 0.003f};
         case AccessoryKind::Necklace: return {0.002f, 0.0f};
+        case AccessoryKind::Bangle: return {0.001f, 0.003f};   // declared before the first bangle motion run (second session)
         default: return {0.0f, 0.0f};
     }
 }
 constexpr float kLugGap = 0.002f, kStrain = 0.02f;
 
 struct ClipResult {
-    float penetration = 0.0f, attachment = 0.0f, lugGap = 0.0f, strain = 0.0f, dropMin = 1e9f, dropMax = -1e9f;
+    float penetration = 0.0f, attachment = 0.0f, lugGap = 0.0f, strain = 0.0f, dropMin = 1e9f, dropMax = -1e9f, boundaryMargin = 1e9f;
     std::string penPart, attachLabel;
     size_t penetratingFrames = 0;
     bool finite = true;
@@ -59,6 +61,8 @@ std::vector<AccessoryDefinition> productsFor(const std::string& key) {
     if (key == "ring_right") return {AccessoryDefinition::make(K::Ring, S::Right)};
     if (key == "necklace") return {AccessoryDefinition::make(K::Necklace)};
     if (key == "cap") return {AccessoryDefinition::make(K::Cap)};
+    if (key == "bangle_left") return {AccessoryDefinition::make(K::Bangle, S::Left)};
+    if (key == "bangle_right") return {AccessoryDefinition::make(K::Bangle, S::Right)};
     if (key == "combined")
         return {AccessoryDefinition::make(K::Spectacles), AccessoryDefinition::make(K::Wristwatch, S::Left), AccessoryDefinition::make(K::Ring, S::Right),
                 AccessoryDefinition::make(K::Necklace), AccessoryDefinition::make(K::Cap)};
@@ -66,7 +70,7 @@ std::vector<AccessoryDefinition> productsFor(const std::string& key) {
 }
 std::string label(const AccessoryDefinition& d) {
     std::string s = accessoryKindKey(d.kind);
-    if (d.kind == AccessoryKind::Wristwatch || d.kind == AccessoryKind::Ring) s += std::string("_") + accessorySideKey(d.side);
+    if (d.kind == AccessoryKind::Wristwatch || d.kind == AccessoryKind::Ring || d.kind == AccessoryKind::Bangle) s += std::string("_") + accessorySideKey(d.side);
     return s;
 }
 }
@@ -127,6 +131,9 @@ int main(int argc, char** argv) {
     for (const NamedClip& clip : clips) {
         if (only && clip.name != only) continue;
         std::vector<WornAccessory> worn = fitted;
+        // Measurement regions: the FULL contact segments, independent of any runtime neighbourhood an accessory uses for its own contact.
+        std::vector<BodyRegion> measureRegion(worn.size());
+        for (size_t k = 0; k < worn.size(); ++k) CLO3D_CHECK(measureRegion[k].build(body.renderMesh, body.rig, worn[k].assembly.contactJoints));
         MotionController motion;
         motion.initialize(body.renderMesh, body.rig);
         // Diagnostics only: plain LBS, to separate binding error from SMPL pose-corrective deformation. The gated run keeps correctives on.
@@ -154,13 +161,15 @@ int main(int argc, char** argv) {
                 r.frames++;
                 // Measurement.
                 const bool necklace = w.definition.kind == AccessoryKind::Necklace;
-                if (!necklace) w.region.update(skinned.vertices);
+                BodyRegion& mr = measureRegion[k];
+                mr.update(skinned.vertices);
                 float framePen = 0.0f;
                 if (necklace) {
                     if (!w.chain.finite()) r.finite = false;
                     for (size_t i = 0; i < w.chain.x.size(); ++i) {
                         const float rad = w.chain.hasPendant && i == w.chain.links ? w.chain.pendantRadius : w.chain.radius;
-                        const float d = w.region.closest(w.chain.x[i]).signedDistance - rad;
+                        const float d = mr.closest(w.chain.x[i]).signedDistance - rad;
+                        if (w.assembly.contactRadius > 0.0f) r.boundaryMargin = std::min(r.boundaryMargin, w.assembly.contactRadius - glm::length(w.chain.x[i] - eval.jointPositions[kNeck]));
                         if (-d > framePen) { framePen = -d; if (framePen > r.penetration) r.penPart = i == w.chain.links ? "pendant" : "chain"; }
                     }
                     r.strain = std::max(r.strain, w.chain.maxStrain());
@@ -173,7 +182,7 @@ int main(int argc, char** argv) {
                         if (!q.contactsBody) continue;
                         for (const Vec3& v : q.posed.vertices) {
                             if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) { r.finite = false; continue; }
-                            const float d = w.region.closest(v).signedDistance;
+                            const float d = mr.closest(v).signedDistance;
                             if (-d > framePen) { framePen = -d; if (framePen > r.penetration) r.penPart = q.name; }
                         }
                     }
@@ -198,10 +207,12 @@ int main(int argc, char** argv) {
             const std::string name = label(worn[k].definition);
             frameUs += r.updateUs / std::max(r.frames, 1);
             CLO3D_CHECK(r.finite);   // hard failure
-            std::printf("CLIP %-18s %-14s frames=%4d pen=%6.2f mm (%-10s, %3zu frames) attach=%6.2f mm (%-17s) lug=%5.2f mm strain=%5.2f %% drop=[%5.1f, %5.1f] mm update=%7.1f us/frame measure=%7.1f us/frame\n",
+            std::printf("CLIP %-18s %-14s frames=%4d pen=%6.2f mm (%-10s, %3zu frames) attach=%6.2f mm (%-17s) lug=%5.2f mm strain=%5.2f %% drop=[%5.1f, %5.1f] mm update=%7.1f us/frame measure=%7.1f us/frame%s\n",
                         name.c_str(), clip.name.c_str(), r.frames, r.penetration * 1e3f, r.penPart.c_str(), r.penetratingFrames, r.attachment * 1e3f, r.attachLabel.c_str(),
                         r.lugGap * 1e3f, r.strain * 100.0f, r.dropMin < 1e8f ? r.dropMin * 1e3f : 0.0f, r.dropMax > -1e8f ? r.dropMax * 1e3f : 0.0f,
-                        r.updateUs / r.frames, r.measureUs / r.frames);
+                        r.updateUs / r.frames, r.measureUs / r.frames,
+                        r.boundaryMargin < 1e8f ? (" neighbourhood margin=" + std::to_string(int(r.boundaryMargin * 1000.0f)) + " mm").c_str() : "");
+            if (r.boundaryMargin < 1e8f) CLO3D_CHECK(r.boundaryMargin > 0.02f);   // the chain stays well inside its contact neighbourhood
             auto check = [&](const char* metric, bool exceeded, float value) {
                 const std::string id = name + " " + clip.name + " " + metric;
                 if (!exceeded) return;

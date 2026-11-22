@@ -55,6 +55,8 @@ struct AccessoryAssembly {
     std::vector<AccessoryFitValue> fit;
     std::vector<SurfaceTracker> trackers;
     std::vector<int> contactJoints;       // body segments (dominant joint) whose surface this accessory is measured against
+    Vec3 contactCentre{0.0f};             // optional runtime contact neighbourhood (bind space); radius 0 = whole segments
+    float contactRadius = 0.0f;
     std::vector<std::pair<std::string, Vec3>> bindPoints;   // named construction points (bind space), e.g. lug attachment points
     Vec3 bindPoint(const std::string& name) const { for (auto& [k, v] : bindPoints) if (k == name) return v; return Vec3(0.0f); }
     Mat4 posedFrame{1.0f};
