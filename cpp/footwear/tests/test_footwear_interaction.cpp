@@ -26,6 +26,7 @@
 #include "fitting/SchoolUniformGarments.h"
 #define CLO3D_HAS_SCHOOL_UNIFORM 1
 #endif
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -66,6 +67,60 @@ int runSock(const CharacterAsset& body, FootwearKind kind, SockStyle style, cons
     std::array<std::vector<uint32_t>, 2> clothByFoot;
     const auto& I = sock.sewn.flatMesh.indices;
     for (size_t t = 0; t + 2 < I.size(); t += 3) { auto& d = clothByFoot[sock.sewn.vertexPanel[I[t]] / 2]; d.insert(d.end(), {I[t], I[t + 1], I[t + 2]}); }
+    // Diagnostics (FOOTWEAR_INTERACTION_COLLAR=1): the fitted sock against the collar binding, before any motion. Crossings at fit, and for the sock
+    // particles within 12 mm of the binding, how far they sit from the skin against how far the binding's inner side does.
+    if (std::getenv("FOOTWEAR_INTERACTION_COLLAR")) {
+        DeformableBodyCollider skin;
+        CLO3D_CHECK(skin.build(body.renderMesh));
+        const auto& P0 = build.fittedSock->solver().positions;
+        for (FootSide s : kFootSides) {
+            const size_t k = static_cast<size_t>(s);
+            const FootwearPart* c = a.foot(s).part(FootwearRegion::Collar);
+            if (!c) continue;
+            const IntersectionCount fitCross = countIntersections(P0, clothByFoot[k], c->posed.vertices, c->posed.indices);
+            float collarMin = 1e9f, collarMax = -1e9f;
+            for (const Vec3& v : c->posed.vertices) { const BodyContact h = skin.closest(v); if (h.found) { collarMin = std::min(collarMin, h.signedDistance); collarMax = std::max(collarMax, h.signedDistance); } }
+            std::vector<float> near;
+            for (size_t i = 0; i < P0.size(); ++i) {
+                if (sock.sewn.vertexPanel[i] / 2 != k) continue;
+                float best = 1e9f;
+                for (const Vec3& v : c->posed.vertices) best = std::min(best, glm::length(v - P0[i]));
+                if (best > 0.012f) continue;
+                const BodyContact h = skin.closest(P0[i]);
+                if (h.found) near.push_back(h.signedDistance);
+            }
+            std::sort(near.begin(), near.end());
+            auto pct = [&](float q) { return near.empty() ? 0.0f : near[static_cast<size_t>(q * static_cast<float>(near.size() - 1))]; };
+            std::printf("COLLAR side=%s fit_crossing_pairs=%zu cloth_tris=%zu binding_skin_mm min=%.1f max=%.1f sock_near_binding=%zu sock_skin_mm p10=%.1f p50=%.1f p90=%.1f max=%.1f\n",
+                        footSideName(s), fitCross.pairs, fitCross.trianglesA, collarMin * 1e3f, collarMax * 1e3f, near.size(), pct(0.1f) * 1e3f, pct(0.5f) * 1e3f, pct(0.9f) * 1e3f, pct(1.0f) * 1e3f);
+            // The containment rule applied once to the fitted sock, against the walls only and against walls + binding. Which particles it moves,
+            // and how far, with their height against the foot's ankle (foot-local) and their distance from the skin.
+            for (int withBinding = 0; withBinding < 2; ++withBinding) {
+                DeformableBodyCollider shellSurface;
+                const auto pred = [&](FootwearRegion r) { return FootwearContactSurfaces::isShellWall(r) || (withBinding && r == FootwearRegion::Collar); };
+                CLO3D_CHECK(shellSurface.build(FootwearCollision::combined(a.foot(s), pred, true)));
+                std::vector<Vec3> P = P0;
+                size_t moved = 0, movedOver5 = 0;
+                float maxMove = 0.0f, ySum = 0.0f, skinSum = 0.0f;
+                for (uint32_t i : contained[k]) {
+                    const BodyContact c = shellSurface.closest(P[i]);
+                    if (!c.found || c.signedDistance <= -0.0005f) continue;
+                    const Vec3 to = c.point - c.normal * 0.0005f;
+                    const float d = glm::length(to - P[i]);
+                    ++moved; if (d > 0.005f) ++movedOver5;
+                    maxMove = std::max(maxMove, d);
+                    ySum += a.foot(s).measurements.frame.toLocal(P[i]).y;
+                    const BodyContact h = skin.closest(P[i]);
+                    if (h.found) skinSum += h.signedDistance;
+                    P[i] = to;
+                }
+                const IntersectionCount after = countIntersections(P, clothByFoot[k], c->posed.vertices, c->posed.indices);
+                std::printf("COLLAR side=%s rule=%s moved=%zu moved_over_5mm=%zu max_move_mm=%.1f mean_local_y_mm=%.1f mean_skin_mm=%.1f binding_crossing_after=%zu\n", footSideName(s),
+                            withBinding ? "walls+binding" : "walls", moved, movedOver5, maxMove * 1e3f, moved ? ySum / moved * 1e3f : 0.0f, moved ? skinSum / moved * 1e3f : 0.0f, after.pairs);
+            }
+        }
+        std::fflush(stdout);
+    }
     for (const NamedClip& clip : loadClips(body, only)) {
         DeformableBodyCollider collider;
         CLO3D_CHECK(buildBodyCollider(collider, body, true));

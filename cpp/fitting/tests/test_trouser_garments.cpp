@@ -27,6 +27,17 @@ static float signedArea(const Panel& p) {
     return 0.5f * a;
 }
 
+// Fingerprint of a built garment (FNV-1a over flat and placed vertices, placed normals, indices, sewing pairs): identical across
+// refactors of the construction code that must not change the trousers (2026-11-11, TrouserGarments::arrangements).
+static uint64_t fingerprint(const SewnGarment& s) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const void* p, size_t n) { const auto* c = static_cast<const unsigned char*>(p); for (size_t i = 0; i < n; ++i) { h ^= c[i]; h *= 1099511628211ull; } };
+    for (const auto* m : {&s.flatMesh, &s.placedMesh}) { mix(m->vertices.data(), m->vertices.size() * sizeof(Vec3)); mix(m->indices.data(), m->indices.size() * sizeof(uint32_t)); }
+    mix(s.placedMesh.normals.data(), s.placedMesh.normals.size() * sizeof(Vec3));
+    for (const auto& sp : s.sewing) { mix(&sp.a, sizeof(sp.a)); mix(&sp.b, sizeof(sp.b)); mix(&sp.seam, sizeof(sp.seam)); }
+    return h;
+}
+
 static void checkConstruction(const char* tag, const BodyLandmarks& L, const TrouserStyle& st, const AvatarGarment& g) {
     const TrouserBlock b = TrouserGarments::block(L, st);
     CLO3D_CHECK(g.pattern.panels.size() == 5 && g.pattern.seams.size() == 13);
@@ -103,6 +114,8 @@ int main() {
     }
 
     struct Case { const char* tag; TrouserStyle style; };
+    for (const Case& c : {Case{"jeans", TrouserStyle::jeans()}, Case{"shorts", TrouserStyle::shorts()}, Case{"boxer_shorts", TrouserStyle::boxerShorts()}})
+        std::printf("METRIC trouser_fingerprint garment=%s fnv1a=%016llx\n", c.tag, static_cast<unsigned long long>(fingerprint(TrouserGarments::build(L, c.style).sewn)));
     for (const Case& c : {Case{"jeans", TrouserStyle::jeans()}, Case{"shorts", TrouserStyle::shorts()}}) {
         const AvatarGarment g = TrouserGarments::build(L, c.style);
         checkConstruction(c.tag, L, c.style, g);

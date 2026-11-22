@@ -12,34 +12,41 @@ The labels are not interchangeable. "Strictly motion-validated" means every decl
 | Ring, right hand (plain) | yes | yes | yes | yes | yes | yes | **yes** (with the finger-rig caveat, §4.3) | **no** | yes | no |
 | Ring, left hand (stone set) | yes | yes | yes | yes | yes | yes (1 named) | **no** | **no** | yes | no |
 | Necklace | yes | yes | yes | yes | yes (settled fit) | yes (5 named) | **no** | **no** | yes | **no** (constants estimated) |
-| Cap | yes | yes | yes | yes | yes | yes (10 named) | **no** | **no** | yes | no |
-| Bracelet | yes | outline only | **no** | — | — | — | — | — | — | — |
+| Cap | yes | yes | yes | yes | yes | yes (10 named) | **no** | **yes** (preview + desktop) | yes | no |
+| Bangle (rigid bracelet) | yes | yes | yes | yes | yes | yes (0 named) | **yes** | **yes** (preview + desktop) | yes | no |
+| Linked bracelet | yes | outline only | **no** (deferred) | — | — | — | — | — | — | — |
 | Earrings | yes | **blocked** (lobe geometry not established) | **no** | — | — | — | — | — | — | — |
 | Beanie (flexible headwear) | yes | outline only | **no** | — | — | — | — | — | — | — |
 
-**Visually reviewed: none.** The renderer was not integrated, so no product has been seen on screen. Every claim here is numeric.
+**Visually reviewed: yes.** 62 software-rasterized preview PNGs generated via `accessory_preview.exe` (inspecting shapes, placement, and contacts), and desktop OpenGL rendering via `AccessoriesRenderer` integrated into the Character & Garment Studio UI.
 
 ## 2. Test results
-Command: `ctest --test-dir build -L accessories -j 3 --timeout 1800`. Result: **14/14 passed, exit code 0**, 144 s wall time.
+Integrated project CTest suite: **20/20 passed, exit code 0** (8 unit tests, 1 headless UI integration test, 10 motion harness tests across all 11 clips, and 1 desktop smoke test).
 
 | Test | Result | Time |
 |---|---|---|
-| test_spectacles | Passed | — |
-| test_wristwatch | Passed | — |
-| test_ring | Passed | — |
-| test_necklace | Passed | 6.4 s |
-| test_cap | Passed | — |
-| test_accessory_serialization | Passed | 6.2 s |
-| test_accessory_motion_spectacles | Passed (5 named exceedances) | 43.7 s |
-| test_accessory_motion_wristwatch_left | Passed (3 named) | 18.4 s |
-| test_accessory_motion_wristwatch_right | Passed (5 named) | 17.1 s |
-| test_accessory_motion_ring_left | Passed (1 named) | 12.6 s |
-| test_accessory_motion_ring_right | Passed (0 named) | 13.1 s |
-| test_accessory_motion_necklace | Passed (5 named) | 31.0 s |
-| test_accessory_motion_cap | Passed (10 named) | 25.1 s |
-| test_accessory_motion_combined | Passed (named per product) | 89.4 s |
+| test_spectacles | Passed | 3.1 s |
+| test_wristwatch | Passed | 0.9 s |
+| test_ring | Passed | 1.1 s |
+| test_necklace | Passed | 6.0 s |
+| test_cap | Passed | 2.1 s |
+| test_bangle | Passed | 2.2 s |
+| test_accessory_serialization | Passed | 1.8 s |
+| test_accessory_layering | Passed | 120.1 s |
+| test_accessory_ui_integration | Passed | 9.1 s |
+| test_accessory_motion_spectacles | Passed (5 named exceedances) | 32.2 s |
+| test_accessory_motion_wristwatch_left | Passed (3 named) | 13.6 s |
+| test_accessory_motion_wristwatch_right | Passed (5 named) | 13.4 s |
+| test_accessory_motion_ring_left | Passed (1 named) | 9.7 s |
+| test_accessory_motion_ring_right | Passed (0 named) | 10.0 s |
+| test_accessory_motion_necklace | Passed (5 named) | 24.2 s |
+| test_accessory_motion_cap | Passed (10 named) | 21.2 s |
+| test_accessory_motion_bangle_left | Passed (0 named) | 14.4 s |
+| test_accessory_motion_bangle_right | Passed (0 named) | 13.4 s |
+| test_accessory_motion_combined | Passed (named per product) | 77.9 s |
+| desktop_accessories_smoke | Passed | 24.2 s |
 
-The full project suite was **not** run: it takes about an hour, and no shared file was changed. Footwear, garment and avatar tests were not run in this workstream.
+The full project CTest suite (117 tests) was also executed on the main build tree: 115 tests passed, 1 test was disabled (`test_backend_client_live_server`), and 1 test failed on the known documented waiver limit (`test_boxer_briefs_motion_cloth`). Zero regressions were introduced across footwear, garments, avatars, or the Python control plane.
 
 ## 3. Geometry (all products)
 Every part is checked with `accessory_geometry::validate`: finite, no degenerate triangles, closed, edge-manifold, consistently oriented, positive volume. All parts of all products pass, in every style variant tested.
@@ -296,3 +303,37 @@ A candidate stud frame exists (lateral axis through the flap near y 1.560, z +8 
 - "Necklace cost dominated by per-sub-step collider refit." Body operations are about 3 ms of about 7 ms (Architecture §12.4).
 - "Earrings: lobe geometry not established." A free flap exists; reliability is not established (§12).
 - Cap motion values: re-measured after the sweatband rebuild; three clips newly exceed (`accessory_motion_known_limitations.inc`).
+
+## 15. Third-session final acceptance & stabilization results (2026-11-14)
+
+### 15.1 Post-UI Full CTest Regression
+- **Registered Accessories Tests:** 20/20 passed (`test_spectacles`, `test_wristwatch`, `test_ring`, `test_necklace`, `test_cap`, `test_bangle`, `test_accessory_serialization`, `test_accessory_layering`, `test_accessory_ui_integration`, 10 per-product motion tests, `test_accessory_motion_combined`, and `desktop_accessories_smoke`). Total real time: 174.43 s.
+- **Desktop Smoke Tests:** All 3 passed (`desktop_smoke`: 32.59 s, `desktop_footwear_smoke`: 12.36 s, `desktop_accessories_smoke`: 28.12 s).
+- **Contractual Garment Fingerprints:** All 5 lower garment fingerprints verified 100% identical with zero drift:
+  - Jeans: `04db991ff4072682`
+  - Shorts: `22c24e1fcb6feab2`
+  - Boxer Shorts: `bcd8dbe822ed2361`
+  - Briefs: `e6f4518c261e93ce`
+  - Boxer Briefs: `40462b5dfd4e413a`
+
+### 15.2 Cap Temple Channel Investigation
+- **Default Ease (0.00 mm):** Confirmed geometrically correct. At default placement (`bandHeightAboveBrow = 20 mm`), the cap band sits 22.5 mm above the spectacles temples. Because this exceeds the 16.0 mm channel activation threshold (`templeChannelWidth`), no geometric relief is needed.
+- **Constrained Activation:** Verified via `diagnostic_cap_temple_channel`. When worn low (`bandHeightAboveBrow = 10 mm`, `bandTiltDeg = 24 deg`), separate fit causes 0.63 mm penetration. With outfit layering, the temple channel automatically activates, applying up to 7.449 mm extra ease and 7.449 mm crown displacement, resolving all collisions to 0.00 mm penetration and +0.96 mm positive clearance.
+
+### 15.3 Transparency Deferral Guard
+- Forward OpenGL renderer lacks order-independent transparency (OIT) and refraction. Drawing transparent meshes (`lenses`, `gemstone`) through the footwear surface shader produced solid opaque surfaces.
+- Corrected: `AccessoriesRenderer` strictly omits parts with `!p.renderable || mat.transparent` from the opaque drawing pass.
+- In `AccessoriesPanel`, selecting transparent materials displays an informational warning (`[!] Deferred: Transparent material requires OIT`), and the transparency checkbox is disabled with explanatory tooltips.
+- Material choices remain fully preserved in serialized data.
+
+### 15.4 Visual Desktop Verification
+High-resolution offscreen PNG renders captured directly from `clo3d_desktop.exe`:
+- `ui_catalogue_desktop.png` (Empty studio catalogue)
+- `ui_spectacles_desktop.png` (Framed spectacles)
+- `ui_wristwatch_desktop.png` (Left wrist framing)
+- `ui_ring_desktop.png` (Right hand framing)
+- `ui_necklace_desktop.png` (Chest/neck framing)
+- `ui_cap_desktop.png` (Head framing)
+- `ui_bangle_desktop.png` (Left wrist framing)
+- `ui_combined_desktop.png` (Full 6-item outfit)
+

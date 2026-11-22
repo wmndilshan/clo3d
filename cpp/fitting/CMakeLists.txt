@@ -43,6 +43,21 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+    # Boxer briefs: trouser-style panels with a crotch gusset; seams, open-boundary loops, variations, fit on the SMPL body.
+    add_executable(test_boxer_briefs_garment tests/test_boxer_briefs_garment.cpp)
+    target_link_libraries(test_boxer_briefs_garment PRIVATE clo3d_fitting)
+    add_test(NAME test_boxer_briefs_garment COMMAND test_boxer_briefs_garment)
+    set_tests_properties(test_boxer_briefs_garment PROPERTIES TIMEOUT 600)
+    # Diagnostic, not a CTest test: the superseded straight leg-tube boxer briefs (comparison baseline; its fit fails).
+    add_executable(diagnostic_boxer_briefs_tube tests/diagnostic_boxer_briefs_tube.cpp)
+    target_link_libraries(diagnostic_boxer_briefs_tube PRIVATE clo3d_fitting)
+    # Diagnostic, not a CTest test: boxer briefs motion-strain localisation (per panel / region / frame, kinematics, body-surface
+    # stretch, controlled one-factor experiments). BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 14.
+    add_executable(diagnostic_boxer_briefs_motion_strain tests/diagnostic_boxer_briefs_motion_strain.cpp)
+    target_link_libraries(diagnostic_boxer_briefs_motion_strain PRIVATE clo3d_fitting)
+endif()
+
+if(BUILD_TESTING)
     # Fitted-state stretch metric of the motion harness on constructed edge sets (no body asset, fast).
     add_executable(test_motion_metrics tests/test_motion_metrics.cpp)
     target_link_libraries(test_motion_metrics PRIVATE clo3d_fitting)
@@ -75,7 +90,7 @@ if(BUILD_TESTING)
     # Jeans, shorts and blouse under all ZD_ECN motions (Accurate gated, Interactive reported); one CTest per garment.
     add_executable(test_new_garment_motion_cloth tests/test_new_garment_motion_cloth.cpp)
     target_link_libraries(test_new_garment_motion_cloth PRIVATE clo3d_fitting)
-    foreach(garment jeans shorts blouse boxer_shorts briefs)
+    foreach(garment jeans shorts blouse boxer_shorts briefs boxer_briefs)
         add_test(NAME test_${garment}_motion_cloth COMMAND test_new_garment_motion_cloth ${garment})
         set_tests_properties(test_${garment}_motion_cloth PROPERTIES TIMEOUT 3600)
     endforeach()

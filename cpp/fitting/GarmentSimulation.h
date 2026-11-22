@@ -52,10 +52,28 @@ struct ClothSimSettings {
     // Multi-layer outfits (all off by default): triangle-based layer and self-collision (ClothTriangleCollision.h)
     // over SewnGarment::vertexLayer; when enabled it replaces the face-only layerSplit test above.
     ClothCollisionConfig collision;
+    // Directional orthotropic knit properties (course / wale)
+    bool orthotropic = false;
+    float stretchWale = 1500.0f;    // N/m (longitudinal / wale / warp)
+    float stretchCourse = 1500.0f;  // N/m (transverse / course / weft)
+    float shearStiffness = 250.0f;  // N/m
+    float bendingWale = 4e-6f;      // N*m (resisting wale bending)
+    float bendingCourse = 4e-6f;    // N*m (resisting course bending)
+    FabricTensileCurve waleCurve;   // Optional nonlinear wale tensile curve
+    FabricTensileCurve courseCurve; // Optional nonlinear course tensile curve
+    Vec2 defaultGrainDirUV = Vec2(0.0f, 1.0f);
+    std::vector<Vec2> panelGrainDirUV; // Optional per-panel grain direction vectors
     // Per-triangle physical materials: SewnGarment::triangleMaterial indexes this list (empty = the single material
     // above for every triangle). Masses come from each triangle's density, edge stiffness from the tributary
     // triangles' stiffness x area, bending from the mean of the two hinge triangles.
-    struct PhysicalMaterial { float density = 0.16f, stretchStiffness = 1500.0f, bendingStiffness = 4e-6f; };
+    struct PhysicalMaterial {
+        float density = 0.16f, stretchStiffness = 1500.0f, bendingStiffness = 4e-6f;
+        float stretchWale = 1500.0f, stretchCourse = 1500.0f, shearStiffness = 250.0f;
+        float bendingWale = 4e-6f, bendingCourse = 4e-6f;
+        bool orthotropic = false;
+        FabricTensileCurve waleCurve;
+        FabricTensileCurve courseCurve;
+    };
     std::vector<PhysicalMaterial> materials;
     // Long-range attachments (opt-in; empty = off): every free particle of these layers is tethered to the attached
     // particle of the same panel nearest in the flat pattern, with max length = that flat distance x (1 + tetherSlack).
@@ -189,7 +207,22 @@ public:
         settings_ = settings;
         garment_ = garment;
         layerTris_.clear();
-        solver_.initFromPhysicalProperties(garment.flatMesh, settings.density, settings.stretchStiffness, settings.bendingStiffness);
+        if (settings.orthotropic) {
+            XPBDClothSolver::OrthotropicMaterialInput mat;
+            mat.density_kg_m2 = settings.density;
+            mat.stretch_warp_N_m = settings.stretchWale;
+            mat.stretch_weft_N_m = settings.stretchCourse;
+            mat.shear_stiffness_N_m = (settings.shearStiffness > 0.0f) ? settings.shearStiffness :
+                0.5f * (settings.stretchWale + settings.stretchCourse);
+            mat.bending_warp_Nm = settings.bendingWale;
+            mat.bending_weft_Nm = settings.bendingCourse;
+            mat.warpCurve = settings.waleCurve;
+            mat.weftCurve = settings.courseCurve;
+            solver_.initFromOrthotropicPhysicalProperties(garment.flatMesh, mat, settings.defaultGrainDirUV);
+        } else {
+            solver_.initFromPhysicalProperties(garment.flatMesh, settings.density, settings.stretchStiffness, settings.bendingStiffness);
+        }
+        applyPanelGrains(garment);
         applyTriangleMaterials(garment);
         configureSolver();
         solver_.positions = garment.placedMesh.vertices;
@@ -485,6 +518,9 @@ private:
         solver_.iterationsPerSubstep = settings_.iterations;
         solver_.particleRadius = settings_.particleRadius;
         solver_.analyticBendingGradient = settings_.analyticBending;
+        if (!settings_.waleCurve.empty() || !settings_.courseCurve.empty()) {
+            solver_.setNonlinearTensileCurves(settings_.waleCurve, settings_.courseCurve);
+        }
     }
 
     void installHook() {
@@ -604,10 +640,16 @@ private:
             // same query surface, so projecting it again is exactly a no-op.
             const float h = n > 0 ? lastDt_ / static_cast<float>(n) : 0.0f;
             for (int pass = 0; pass < settings_.postCollisionSeamPasses && h > 0.0f; ++pass) {
-                for (auto& c : solver_.sewingConstraints) { c.lambda = 0.0f; XPBDConstraintSolver::solveSewing(c, solver_.positions, solver_.invMass, h); }
                 reprojectMask_.assign(projectionCache_.corrected.begin(), projectionCache_.corrected.end());
                 reprojectMask_.resize(solver_.positions.size(), 0);
-                for (const auto& c : solver_.sewingConstraints) { reprojectMask_[c.p1] = 1; reprojectMask_[c.p2] = 1; }
+                for (auto& c : solver_.sewingConstraints) {
+                    c.lambda = 0.0f;
+                    const Vec3 p1Before = solver_.positions[c.p1];
+                    const Vec3 p2Before = solver_.positions[c.p2];
+                    XPBDConstraintSolver::solveSewing(c, solver_.positions, solver_.invMass, h);
+                    if (solver_.positions[c.p1] != p1Before) reprojectMask_[c.p1] = 1;
+                    if (solver_.positions[c.p2] != p2Before) reprojectMask_[c.p2] = 1;
+                }
                 projectionCache_.only = &reprojectMask_;
                 const ProjectionStats again = collider_->project(solver_.positions, solver_.invMass, settings_.thickness,
                                                                  nullptr, 0.0f, &projectionCache_, armSide_.mode != 0 ? &armSide_ : nullptr);
@@ -835,6 +877,45 @@ public:
     size_t tetherCount() const { return solver_.tethers.size(); }
 private:
 
+    bool edgeGrainAngles(const SewnGarment& g, const XPBDDistanceConstraintData& c, bool requireSamePanel,
+                         float& cosWale, float& sinWale) const {
+        const auto& V = g.flatMesh.vertices;
+        const auto& UV = g.flatMesh.uvs;
+        if (c.p1 >= V.size() || c.p2 >= V.size()) return false;
+
+        Vec2 grainWale = settings_.defaultGrainDirUV;
+        if (requireSamePanel) {
+            if (settings_.panelGrainDirUV.empty() || g.vertexPanel.empty()) return false;
+            if (c.p1 >= g.vertexPanel.size() || c.p2 >= g.vertexPanel.size()) return false;
+            const uint32_t p1 = g.vertexPanel[c.p1];
+            const uint32_t p2 = g.vertexPanel[c.p2];
+            if (p1 != p2 || p1 >= settings_.panelGrainDirUV.size()) return false;
+            grainWale = settings_.panelGrainDirUV[p1];
+        } else if (!settings_.panelGrainDirUV.empty() && c.p1 < g.vertexPanel.size()) {
+            const uint32_t p1 = g.vertexPanel[c.p1];
+            if (p1 < settings_.panelGrainDirUV.size() && glm::length(settings_.panelGrainDirUV[p1]) >= 1e-6f) {
+                grainWale = settings_.panelGrainDirUV[p1];
+            }
+        }
+        if (glm::length(grainWale) < 1e-6f) return false;
+        grainWale = glm::normalize(grainWale);
+        const Vec2 grainCourse(-grainWale.y, grainWale.x);
+
+        Vec2 edgeDirUV(0.0f);
+        if (UV.size() == V.size()) {
+            edgeDirUV = UV[c.p2] - UV[c.p1];
+        }
+        if (glm::length(edgeDirUV) < 1e-7f) {
+            edgeDirUV = Vec2(V[c.p2].x - V[c.p1].x, V[c.p2].z - V[c.p1].z);
+        }
+        if (glm::length(edgeDirUV) <= 1e-7f) return false;
+        edgeDirUV = glm::normalize(edgeDirUV);
+
+        cosWale = std::fabs(glm::dot(edgeDirUV, grainWale));
+        sinWale = std::fabs(glm::dot(edgeDirUV, grainCourse));
+        return true;
+    }
+
     // Per-triangle materials (ClothSimSettings::materials): re-derives masses, edge compliances and bending compliances
     // from the material of each triangle. No-op without materials, so single-material garments are unchanged.
     void applyTriangleMaterials(const SewnGarment& g) {
@@ -858,18 +939,94 @@ private:
         for (auto& c : solver_.distanceConstraints) {
             const auto it = edgeTris.find(XPBDClothSolver::pairKey(c.p1, c.p2));
             if (it == edgeTris.end()) continue;
+            float cosWale = 0.70710678f, sinWale = 0.70710678f;
+            if (!edgeGrainAngles(g, c, false, cosWale, sinWale)) {
+                if (c.orientation == ConstraintOrientation::WARP) { cosWale = 1.0f; sinWale = 0.0f; }
+                else if (c.orientation == ConstraintOrientation::WEFT) { cosWale = 0.0f; sinWale = 1.0f; }
+            }
             float ka = 0.0f;
-            for (size_t t : it->second) ka += mat(t).stretchStiffness * area[t];
+            float kwA = 0.0f, kfA = 0.0f, ksA = 0.0f, areaSum = 0.0f;
+            bool allowNonlinear = false;
+            for (size_t t : it->second) {
+                const auto& m = mat(t);
+                if (m.orthotropic || !m.waleCurve.empty() || !m.courseCurve.empty()) {
+                    allowNonlinear = true;
+                }
+                areaSum += area[t];
+                if (m.orthotropic) {
+                    const float kShear = (m.shearStiffness > 0.0f) ? m.shearStiffness :
+                        0.5f * (m.stretchWale + m.stretchCourse);
+                    const float stretchK = blendOrthotropicStretchStiffness(
+                        cosWale, sinWale, m.stretchWale, m.stretchCourse, kShear);
+                    ka += stretchK * area[t];
+                    kwA += m.stretchWale * area[t];
+                    kfA += m.stretchCourse * area[t];
+                    ksA += kShear * area[t];
+                } else {
+                    ka += m.stretchStiffness * area[t];
+                    kwA += m.stretchStiffness * area[t];
+                    kfA += m.stretchStiffness * area[t];
+                    ksA += m.stretchStiffness * area[t];
+                }
+            }
+            c.allowNonlinearCurve = allowNonlinear;
+            c.cosWarp = cosWale;
+            c.sinWarp = sinWale;
+            if (areaSum > 1e-12f) {
+                c.linearWarpK = kwA / areaSum;
+                c.linearWeftK = kfA / areaSum;
+                c.linearShearK = ksA / areaSum;
+            }
             if (ka > 1e-12f) c.compliance = c.restLength * c.restLength / ka;
         }
         for (auto& c : solver_.bendingConstraints) {
             const auto it = edgeTris.find(XPBDClothSolver::pairKey(c.p1, c.p2));
             if (it == edgeTris.end() || it->second.empty()) continue;
             float b = 0.0f;
-            for (size_t t : it->second) b += mat(t).bendingStiffness;
+            for (size_t t : it->second) {
+                const auto& m = mat(t);
+                if (m.orthotropic) {
+                    b += (c.p3 != c.p4) ? 0.5f * (m.bendingWale + m.bendingCourse) : m.bendingWale;
+                } else {
+                    b += m.bendingStiffness;
+                }
+            }
             b /= static_cast<float>(it->second.size());
             // initFromPhysicalProperties used settings_.bendingStiffness: compliance scales with 1 / B.
             if (b > 0.0f) c.compliance *= settings_.bendingStiffness / b;
+        }
+    }
+
+    // Maps local panel grainlines onto edge constraint orientations and updates linear orthotropic blend compliance.
+    void applyPanelGrains(const SewnGarment& g) {
+        if (settings_.panelGrainDirUV.empty() || g.vertexPanel.empty()) return;
+
+        for (auto& c : solver_.distanceConstraints) {
+            float cosWale = 0.0f, sinWale = 0.0f;
+            if (!edgeGrainAngles(g, c, true, cosWale, sinWale)) continue;
+
+            if (cosWale >= 0.92388f) {
+                c.orientation = ConstraintOrientation::WARP; // wale
+            } else if (sinWale >= 0.92388f) {
+                c.orientation = ConstraintOrientation::WEFT; // course
+            } else {
+                c.orientation = ConstraintOrientation::SHEAR;
+            }
+
+            if (settings_.materials.empty() && settings_.orthotropic) {
+                const float kShear = (settings_.shearStiffness > 0.0f) ? settings_.shearStiffness :
+                    0.5f * (settings_.stretchWale + settings_.stretchCourse);
+                const float stretchK = blendOrthotropicStretchStiffness(
+                    cosWale, sinWale, settings_.stretchWale, settings_.stretchCourse, kShear);
+                c.cosWarp = cosWale;
+                c.sinWarp = sinWale;
+                c.linearWarpK = settings_.stretchWale;
+                c.linearWeftK = settings_.stretchCourse;
+                c.linearShearK = kShear;
+                if (stretchK > 0.0f && c.tributaryArea > 1e-9f) {
+                    c.compliance = (c.restLength * c.restLength) / (stretchK * c.tributaryArea);
+                }
+            }
         }
     }
 

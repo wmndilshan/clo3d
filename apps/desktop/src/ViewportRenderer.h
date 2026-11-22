@@ -6,6 +6,8 @@
 #include "cpp/scene/Camera.h"
 #include "SimulationSession.h"
 #include "FootwearSession.h"
+#include "AccessoriesSession.h"
+#include "cpp/rendering/AccessoriesRenderer.h"
 
 namespace clo3d::ui {
 
@@ -51,6 +53,7 @@ public:
 
     // Optional footwear drawn after the garment; its ground plane replaces y = 0 for the floor (null: no footwear).
     void setFootwear(const FootwearSession* footwear) { footwear_ = footwear; }
+    void setAccessories(const AccessoriesSession* accessories) { accessories_ = accessories; }
 
     void renderScene(const SimulationSession& session,
                      const SceneOverlayBounds& overlay,
@@ -186,6 +189,7 @@ public:
         }
 
         if (footwear_) footwearRenderer_.draw(pipeline_, frame, footwear_->drawState());
+        if (accessories_) accessoriesRenderer_.draw(pipeline_, frame, accessories_->drawState());
 
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_SCISSOR_TEST);
@@ -294,6 +298,8 @@ private:
     RenderPipeline pipeline_;
     FootwearRenderer footwearRenderer_;
     const FootwearSession* footwear_ = nullptr;
+    AccessoriesRenderer accessoriesRenderer_;
+    const AccessoriesSession* accessories_ = nullptr;
 };
 
 } // namespace clo3d::ui

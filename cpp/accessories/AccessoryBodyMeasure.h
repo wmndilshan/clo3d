@@ -70,9 +70,9 @@ inline PlaneSection sectionSurface(const std::vector<Vec3>& vertices, const std:
     for (size_t t = 0; t + 2 < indices.size(); t += 3) {
         if (!triangleMask.empty() && !triangleMask[t / 3]) continue;
         const uint32_t id[3] = {indices[t], indices[t + 1], indices[t + 2]};
-        bool near = true;
-        for (uint32_t i : id) { const Vec3 d = vertices[i] - origin; near = near && glm::dot(d, d) <= r2; }
-        if (!near) continue;
+        bool withinRadius = true;
+        for (uint32_t i : id) { const Vec3 d = vertices[i] - origin; withinRadius = withinRadius && glm::dot(d, d) <= r2; }
+        if (!withinRadius) continue;
         // A vertex exactly on the plane counts as positive, so each crossing edge is unambiguous.
         bool pos[3];
         for (int k = 0; k < 3; ++k) pos[k] = side(id[k]) >= 0.0f;

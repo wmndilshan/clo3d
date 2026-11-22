@@ -41,6 +41,13 @@ if(BUILD_TESTING)
     add_test(NAME test_gpu_cpu_parity COMMAND test_gpu_cpu_parity)
     set_tests_properties(test_gpu_cpu_parity PROPERTIES SKIP_RETURN_CODE 125)
 
+    # Case-by-case CPU/GPU comparison (kernels against double-precision oracles, convergence series, contact scenes,
+    # unimplemented GPU features reported). See docs/engineering/GPU_CPU_SOLVER_VERIFICATION.md.
+    add_executable(test_gpu_cpu_feature_parity tests/test_gpu_cpu_feature_parity.cpp)
+    target_link_libraries(test_gpu_cpu_feature_parity PRIVATE clo3d_physics clo3d_rendering glfw opengl32)
+    add_test(NAME test_gpu_cpu_feature_parity COMMAND test_gpu_cpu_feature_parity)
+    set_tests_properties(test_gpu_cpu_feature_parity PROPERTIES SKIP_RETURN_CODE 125)
+
     add_executable(test_gpu_shader_failures tests/test_gpu_shader_failures.cpp)
     target_link_libraries(test_gpu_shader_failures PRIVATE clo3d_physics clo3d_rendering glfw opengl32)
     add_test(NAME test_gpu_shader_failures COMMAND test_gpu_shader_failures)
@@ -193,6 +200,24 @@ if(BUILD_TESTING)
         CLO3D_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../shaders/cloth"
     )
     add_test(NAME test_wave5_nonlinear_physics COMMAND test_wave5_nonlinear_physics)
+
+    # Close-Fit Textile Material Characterization & Calibration Suite
+    add_executable(test_close_fit_material_calibration tests/test_close_fit_material_calibration.cpp)
+    target_link_libraries(test_close_fit_material_calibration PRIVATE clo3d_physics clo3d_fitting clo3d_garment clo3d_pattern clo3d_avatar nlohmann_json::nlohmann_json)
+    target_compile_definitions(test_close_fit_material_calibration PRIVATE
+        CLO3D_DATA_DIR="${CMAKE_SOURCE_DIR}/data"
+    )
+    add_test(NAME test_close_fit_material_calibration COMMAND test_close_fit_material_calibration)
+
+    # Close-fit material CSV import integrity (cycle numbers, material routing, provenance gate; 2026-11-21).
+    add_executable(test_fabric_csv_import_integrity tests/test_fabric_csv_import_integrity.cpp)
+    target_link_libraries(test_fabric_csv_import_integrity PRIVATE clo3d_physics nlohmann_json::nlohmann_json)
+    add_test(NAME test_fabric_csv_import_integrity COMMAND test_fabric_csv_import_integrity)
+
+    # Close-fit measurement aggregation: grouping identity, instrument uncertainty, scalar properties, binding row diagnostics.
+    add_executable(test_fabric_measurement_aggregation tests/test_fabric_measurement_aggregation.cpp)
+    target_link_libraries(test_fabric_measurement_aggregation PRIVATE clo3d_physics nlohmann_json::nlohmann_json)
+    add_test(NAME test_fabric_measurement_aggregation COMMAND test_fabric_measurement_aggregation)
 endif()
 
 if(BUILD_TESTING)

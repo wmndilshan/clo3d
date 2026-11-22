@@ -1,0 +1,1 @@
+project_id,material_id,specimen_id,test_id,test_start_iso8601,property,test_method,test_method_edition,direction,reading_index,reading_value,reading_unit,secondary_value,secondary_unit,contact_surface,temperature_C,relative_humidity_pct,instrument_id,operator,quality_flag,observation_note

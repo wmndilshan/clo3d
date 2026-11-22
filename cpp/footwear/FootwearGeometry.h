@@ -432,7 +432,15 @@ inline void addStitches(LocalMesh& g, const std::vector<Vec3>& path, const std::
 // Pulls a control polyline onto the foot surface at `clearance`, keeping its ends anchored (blending over `endBlend` of
 // the length), smooths, then pushes every sample clear. Output: samples and surface normals, foot-local.
 struct HugResult { std::vector<Vec3> path, normal; };
+// The same with a clearance that depends on where the sample is (foot-local): a strap that must pass over other straps at some heights and lie on the
+// skin between them. A constant clearance gives exactly hugPath's result.
+inline HugResult hugPathVarying(const std::vector<Vec3>& control, int samples, const std::function<float(const Vec3&)>& clearanceAt, const FootFrame& f, const FootSurfaceQuery& q,
+                                float endBlend = 0.15f);
 inline HugResult hugPath(const std::vector<Vec3>& control, int samples, float clearance, const FootFrame& f, const FootSurfaceQuery& q, float endBlend = 0.15f) {
+    return hugPathVarying(control, samples, [clearance](const Vec3&) { return clearance; }, f, q, endBlend);
+}
+inline HugResult hugPathVarying(const std::vector<Vec3>& control, int samples, const std::function<float(const Vec3&)>& clearanceAt, const FootFrame& f, const FootSurfaceQuery& q,
+                                float endBlend) {
     HugResult r;
     std::vector<float> cum(control.size(), 0.0f);
     for (size_t k = 1; k < control.size(); ++k) cum[k] = cum[k - 1] + glm::length(control[k] - control[k - 1]);
@@ -455,6 +463,7 @@ inline HugResult hugPath(const std::vector<Vec3>& control, int samples, float cl
             if (!c.found) continue;
             const Vec3 pt = f.toLocal(c.point), nl = f.dirToLocal(c.normal);
             r.normal[s] = nl;
+            const float clearance = clearanceAt(r.path[s]);
             const Vec3 target = pt + nl * clearance;
             if (c.signedDistance < clearance) r.path[s] = target;
             else r.path[s] += (target - r.path[s]) * hugWeight(s);
@@ -474,6 +483,7 @@ inline HugResult hugPath(const std::vector<Vec3>& control, int samples, float cl
         }
         for (int s = 0; s < samples; ++s) {
             const BodyContact c = q.closest(f.toWorld(r.path[s]));
+            const float clearance = clearanceAt(r.path[s]);
             if (c.found && c.signedDistance < clearance) r.path[s] += f.dirToLocal(c.normal) * (clearance - c.signedDistance);
         }
     }

@@ -85,6 +85,10 @@ int main() {
                 std::printf("METRIC heel kind=%s config_mm=%.0f side=%s ankle_deg=%.1f seat_mm=%.1f forefoot_top_mm=%.1f forefoot_contact_mm=%.2f tip_contact_mm=%.2f open_edges=%zu shell_inside=%zu depth_mm=%.2f through_footbed=%zu depth_mm=%.2f outside_shell=%zu depth_mm=%.2f flat_foot_through=%zu depth_mm=%.1f flat_outside=%zu depth_mm=%.1f\n",
                             footwearKindKey(kind), heightMm, footSideName(s), glm::degrees(a.adaptation.angle[static_cast<size_t>(s)]), seatHeight * 1e3f, forefootHeight * 1e3f, forefootContact * 1e3f, tipContact * 1e3f, open,
                             fit.shellInsideFoot, fit.shellInsideDepth * 1e3f, fit.footThroughSole, fit.footThroughSoleDepth * 1e3f, fit.footOutsideShell, fit.footOutsideDepth * 1e3f, flat.footThroughSole, flat.footThroughSoleDepth * 1e3f, flat.footOutsideShell, flat.footOutsideDepth * 1e3f);
+                if (fit.footOutsideShell > 0) {
+                    const Vec3 l = m.frame.toLocal(posed.vertices[fit.footOutsideVertex]);
+                    std::printf("  outside: deepest foot vertex %u at foot-local %.0f, %.0f, %.0f mm (posed)\n", fit.footOutsideVertex, l.x * 1e3f, l.y * 1e3f, l.z * 1e3f);
+                }
                 std::fflush(stdout);
                 CLO3D_CHECK(open == 0);
                 // The heel's height as built: within 10 mm of the configuration. The posture is solved on the coarse foot.

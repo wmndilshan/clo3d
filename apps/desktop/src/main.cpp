@@ -20,6 +20,7 @@
 #include "AppShell.h"
 #include "SimulationSession.h"
 #include "ViewportRenderer.h"
+#include "AccessoriesSession.h"
 #include "PngWriter.h"
 #include <chrono>
 #include <cstring>
@@ -42,7 +43,7 @@ namespace {
 //   --heel-height MM, --flat-foot (heeled products on the unposed foot, to see the mismatch), --no-garment-contact, --no-avatar,
 //   --footwear-wireframe, --footwear-tab, --orbit YAW PITCH (degrees, absolute), --target X Z (camera target), --no-floor
 //   --garment school_uniform | school_uniform_notie, --no-fold-shading
-//   --garment boxer_shorts (GARMENT_LIBRARY_UNDERWEAR.md), --garment briefs (BRIEFS_IMPLEMENTATION_AND_VALIDATION.md)
+//   --garment boxer_shorts (GARMENT_LIBRARY_UNDERWEAR.md), --garment briefs (BRIEFS_IMPLEMENTATION_AND_VALIDATION.md), --garment boxer_briefs
 struct LaunchOptions {
     int smokeFrames = -1;
     bool waitFit = false;
@@ -59,7 +60,9 @@ struct LaunchOptions {
     int sareePattern = -1, blouseStyle = -1;       // --saree-pattern N, --blouse-style N
     bool inspect = false, attachments = false;     // --inspect (flat saree pattern), --attachments
     std::string accessory;
-    bool legacyOutfit = false, noPetticoat = false, hideSaree = false, syncOutfit = false, outfitTab = false;
+    std::string wearableAccessory, accessoriesFile;
+    bool accessoriesTab = false, accessoriesWireframe = false;
+    bool legacyOutfit = false, noPetticoat = false, hideSaree = false, syncOutfit = false, outfitTab = false, collisionDiagnostics = false, noFoldShading = false, collapseStudio = false;
     std::string footwear, sock, footwearFile;
     bool footwearSimulate = false, hideLeftFoot = false, hideRightFoot = false, hideSole = false, footwearCollision = false, footwearMeasure = false, footwearWireframe = false, footwearTab = false;
     int sockStripes = -1;
@@ -132,6 +135,15 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
         else if (a == "--collision-diagnostics") o.collisionDiagnostics = true;
         else if (a == "--no-fold-shading") o.noFoldShading = true;
         else if (a == "--collapse-studio") o.collapseStudio = true;
+        else if (a == "--accessories-tab") o.accessoriesTab = true;
+        else if (a == "--accessories-file") o.accessoriesFile = next();
+        else if (a == "--wearable-accessory") o.wearableAccessory = next();
+        else if (a == "--accessories-wireframe") o.accessoriesWireframe = true;
+    }
+    if (o.wearableAccessory.empty() && !o.accessory.empty()) {
+        if (clo3d::accessoryKindFromKey(o.accessory) != clo3d::AccessoryKind::None) {
+            o.wearableAccessory = o.accessory;
+        }
     }
     return o;
 }
@@ -232,6 +244,28 @@ int main(int argc, char** argv) {
     footwear.display().wireframe = launch.footwearWireframe;
     bool footwearSimStarted = false;
 
+    // Accessories: independent session for wearable accessories (ACCESSORIES_ARCHITECTURE.md).
+    clo3d::ui::AccessoriesSession accessories;
+    accessories.initialize(simulation.character());
+    appShell.setAccessories(&accessories);
+    viewportRenderer.setAccessories(&accessories);
+    appShell.showAccessoriesTab(launch.accessoriesTab);
+    if (!launch.accessoriesFile.empty()) {
+        std::string msg;
+        if (!accessories.loadDefinitions(launch.accessoriesFile, msg)) { std::cerr << msg << "\n"; return 2; }
+    } else if (!launch.wearableAccessory.empty()) {
+        auto kind = clo3d::accessoryKindFromKey(launch.wearableAccessory);
+        if (kind != clo3d::AccessoryKind::None) {
+            accessories.apply({clo3d::AccessoryDefinition::make(kind)});
+        }
+    }
+    if (!launch.outfit.empty()) {
+        std::string msg;
+        if (!accessories.applyFromOutfit(launch.outfit, msg)) std::cerr << msg << "\n";
+        else if (!msg.empty()) std::cout << msg << "\n";
+    }
+    accessories.display().wireframe = launch.accessoriesWireframe;
+
     // ── Launch options (automation / smoke testing) ─────────────────────────
     if (launch.view3d) appShell.setViewportMode3D();
     if (launch.collapseStudio) appShell.setStudioCollapsedAtStart(true);
@@ -243,6 +277,7 @@ int main(int argc, char** argv) {
     else if (launch.garment == "shorts") simulation.selectGarment(clo3d::GarmentKind::DenimShorts, true);
     else if (launch.garment == "boxer_shorts") simulation.selectGarment(clo3d::GarmentKind::BoxerShorts, true);
     else if (launch.garment == "briefs") simulation.selectGarment(clo3d::GarmentKind::Briefs, true);
+    else if (launch.garment == "boxer_briefs") simulation.selectGarment(clo3d::GarmentKind::BoxerBriefs, true);
     else if (launch.garment == "blouse") simulation.selectGarment(clo3d::GarmentKind::Blouse, true);
     else if (launch.garment == "school_uniform" || launch.garment == "school_uniform_notie") {
         simulation.uniformConfig().tie = launch.garment == "school_uniform";
@@ -335,6 +370,7 @@ int main(int argc, char** argv) {
         footwear.attachGarment(simulation.cpuSolver(), simulation.motion());
         simulation.advance(frameDt);
         footwear.advance(frameDt, simulation.motion(), simulation.bodyMesh());
+        accessories.advance(frameDt, simulation.motion(), simulation.bodyMesh());
         if (launch.footwearSimulate && !footwearSimStarted && footwear.hasSock() && !preparing) { footwear.simulate(simulation.motion(), simulation.bodyMesh()); footwearSimStarted = true; }
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -356,8 +392,6 @@ int main(int argc, char** argv) {
         viewportRenderer.renderScene(simulation, appShell.sceneOverlayBounds(), w, h);
 
         if (launch.smokeFrames >= 0 && !(launch.waitFit && (simulation.fitting() || simulation.outfitJob().busy() || footwear.busy()))) {
-            if (++smokeFrame >= launch.smokeFrames) {
-        if (launch.smokeFrames >= 0 && !(launch.waitFit && (simulation.fitting() || simulation.outfitJob().busy()))) {
             ++smokeFrame;
             if (!launch.screenshot.empty() && std::find(launch.captureFrames.begin(), launch.captureFrames.end(), smokeFrame) != launch.captureFrames.end()) {
                 std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 3);

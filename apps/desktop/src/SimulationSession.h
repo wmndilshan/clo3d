@@ -13,6 +13,7 @@
 #include "cpp/fitting/FabricPresets.h"
 #include "cpp/fitting/TrouserGarments.h"
 #include "cpp/fitting/BriefsGarments.h"
+#include "cpp/fitting/BoxerBriefsGarments.h"
 #include "cpp/fitting/SareeOutfit.h"
 #include "cpp/fitting/OutfitBuildJob.h"
 #include "cpp/fitting/SchoolUniformGarments.h"
@@ -87,7 +88,7 @@ public:
             case GarmentKind::SetInSleeveTee: case GarmentKind::Blouse: case GarmentKind::SareeBlouse: case GarmentKind::SareeOutfit:
             case GarmentKind::SchoolUniform:
                 return MotionController::kAPoseClip;
-            case GarmentKind::Jeans: case GarmentKind::DenimShorts: case GarmentKind::BoxerShorts: case GarmentKind::Briefs: return MotionController::kTrouserFitClip;
+            case GarmentKind::Jeans: case GarmentKind::DenimShorts: case GarmentKind::BoxerShorts: case GarmentKind::Briefs: case GarmentKind::BoxerBriefs: return MotionController::kTrouserFitClip;
             default: return -1;
         }
     }
@@ -142,6 +143,7 @@ public:
             case GarmentKind::DenimShorts: avatarGarment_ = TrouserGarments::shorts(L); break;
             case GarmentKind::BoxerShorts: avatarGarment_ = TrouserGarments::boxerShorts(L); break;
             case GarmentKind::Briefs: avatarGarment_ = BriefsGarments::briefs(L); break;
+            case GarmentKind::BoxerBriefs: avatarGarment_ = BoxerBriefsGarments::boxerBriefs(L); break;
             case GarmentKind::Blouse: avatarGarment_ = BlouseGarments::blouse(L, joints); break;
             case GarmentKind::SchoolUniform: {
                 uniformConfig_.frockFabric = fabric_;

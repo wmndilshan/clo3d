@@ -40,3 +40,46 @@ So the gated test passes.
 | Briefs | Interactive (reported) | 6 / 11 | — | 34.5% / 34.2% (Jump) |
 
 Per-clip values: BRIEFS_IMPLEMENTATION_AND_VALIDATION.md, section 6.
+
+## 2026-11-11: boxer briefs
+
+**Not motion-tested.** The fit stretch gate is not met (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md). No row.
+
+## 2026-11-12: boxer briefs
+
+**Still not motion-tested.** The blunt-tipped gusset experiment did not bring the fit under the 10% gate (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 6), so the 11-clip matrix was not run. No row.
+
+## 2026-11-12 (later): boxer briefs
+
+Still not motion-tested: crotch-curve reshaping did not bring the fit under the 10% gate.
+
+## 2026-11-12: boxer briefs
+
+Still not motion-tested. The asymmetry audit found no construction defect, and no adopted sizing change meets the fit gate, so motion was not permitted.
+
+## 2026-11-12: boxer briefs, gusset-width experiment
+
+Still not motion-tested. No gusset-width candidate meets the fit gate, so motion was not permitted.
+
+## 2026-11-12: boxer briefs, first motion run
+
+The boxer briefs fit passes since the centre waist extension (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 10), so motion was run. CTest: `test_boxer_briefs_motion_cloth`.
+
+| Garment | Mode | Clips within all limits | Worst stretch p95, flat-pattern / fitted-state | Other limits |
+|---|---|---|---|---|
+| Boxer briefs | Accurate (gated) | **0 / 11**: stretch above 20% in every clip, no waiver | 21.6–28.0% (Pop hits / Spin) / 20.4–27.7% | Spin penetrating 39 / 1090 (3.6%, limit 2%), depth ≤ 7.9 mm, seam gap ≤ 9.9 mm |
+| Boxer briefs | Interactive (reported) | 0 / 11 | 22.1–34.7% / 21.5–34.7% | Spin 42 / 1090 penetrating, seam gap ≤ 13.5 mm |
+
+- **Comparison:** the previous construction (extension 0, fit failing, compared with `skipFitStretchGate`) is worse in every Accurate clip: 24.1–29.5%.
+- **Status:** motion-tested, **not motion-validated**.
+
+## 2026-11-12 (latest): boxer briefs, motion failure investigation
+
+- **Root cause (per-frame diagnostics):** in every clip the stretch p95 rises from 8.7% (fitted) to 19.3-20.1% during the 0.5 s crossfade and stays there; the peaks (21.6-28.0% Accurate) come later, during the clip motion. Crossfading into static targets separates the causes: the fitting pose itself 10.0%, the A-pose 13.3%, **the ZD_ECN clips' common first frame 18.9-20.3%** (0.5 s or 3 s crossfade alike). That stance has about 29 degrees of hip flexion, bent knees (pelvis 10 cm lower) and 11-17 degrees of abduction. The destination stance, not the transition or the legs-apart fitting pose, accounts for 19-20 points; motion adds 2-8.
+- **Fitting-pose candidates** (hip abduction 0.20 / 0.15 / 0.10 rad instead of 0.25, nothing else changed): all **fail the fit test** (p95 10.43 / 11.06 / 12.07% in normal order; hem-band stand-off above 30 mm at 0.15 and 0.10), because the shared trouser placement assumes 0.25 rad. Rejected. A diagnostic motion screen of the 0.20 pose with the fit gate skipped changed the representative clips by only -1.6 to +0.8 points.
+- **Spin penetration** (39 / 1090, 3.6%, depth <= 7.9 mm): a sustained cluster at t = 1.18-2.32 s, peak 1.62 s, on the front-left panel near centre front, the gusset's front tip and the inner left hem band, against the pelvis and left thigh (left groin crease) while the hip flexes during the turn. A taut panel spans the concave crease. Not the transition, not suppressed, not waived.
+- **Decision:** stop. No limit, waiver, solver, material, crossfade or construction change. The boxer briefs remain fit-approved, motion-tested and **not motion-validated**. A separate material-model investigation (measured cotton/elastane knit, motion-stretch policy for close-fit knits, elastic bindings) is proposed, not started.
+- **Code:** diagnostic options only. `MotionClothHarness.h` gains `RunOptions::fitPose` and `RunOptions::crossfadeSeconds` (defaults unchanged), `legsApartPose`, `holdFitPose` and a `poseCollider` overload. `test_new_garment_motion_cloth` and `test_boxer_briefs_garment` gain diagnostic keys; the registered runs use none.
+- **Regression:** after a full rebuild, focused CTest: test_trouser_garments, test_boxer_briefs_garment, test_briefs_garment, test_motion_metrics, test_boxer_shorts_motion_cloth, test_briefs_motion_cloth and desktop_smoke pass; test_boxer_briefs_motion_cloth fails as before (11 / 11 Accurate, identical numbers). Fingerprints unchanged. The full suite has not been run on this state.
+
+BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 11.

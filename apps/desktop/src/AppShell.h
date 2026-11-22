@@ -19,6 +19,7 @@
 #include "ConstructionTreePanel.h"
 #include "ReconstructionWorkspacePanel.h"
 #include "FootwearPanel.h"
+#include "AccessoriesPanel.h"
 
 namespace clo3d {
 namespace ui {
@@ -145,11 +146,16 @@ public:
     void showOutfitTab(bool on) { showOutfitTab_ = on; }   // automation: keep the studio window on the Outfit tab
     void setFootwear(FootwearSession* footwear) { footwear_ = footwear; }
     void showFootwearTab(bool on) { showFootwearTab_ = on; }   // automation: keep the studio window on the Footwear tab
+    void setAccessories(AccessoriesSession* accessories) { accessories_ = accessories; }
+    void showAccessoriesTab(bool on) { showAccessoriesTab_ = on; }   // automation: keep the studio window on the Accessories tab
 private:
     bool showOutfitTab_ = false;
     FootwearSession* footwear_ = nullptr;
     FootwearPanel footwearPanel_;
     bool showFootwearTab_ = false;
+    AccessoriesSession* accessories_ = nullptr;
+    AccessoriesPanel accessoriesPanel_;
+    bool showAccessoriesTab_ = false;
     // Outfit tab: saree blouse, saree draping, saree design, fabric, simulation, inspection, save / load.
     void renderOutfitTab(SimulationSession& session);
     std::string outfitMessage_;

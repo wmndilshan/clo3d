@@ -217,3 +217,44 @@ An accessory-local software rasteriser:
 It is **not** the desktop renderer: no shadows, environment or transparency, and a different shading model. Images show shape, placement and contact, not final appearance.
 
 Transparent parts (lenses, crystal, gem) appear only in inspection views, in a flat blue that is labelled as an inspection colour.
+
+## 13. Desktop UI and application integration
+
+The accessories subsystem is integrated directly into the CLO3D desktop application without altering existing garment or footwear solvers:
+
+1. **`AccessoriesSession` (`apps/desktop/src/AccessoriesSession.h`)**:
+   - Manages the active outfit's definitions (`definitions_`), constructed instances (`worn_`), and editor working definition (`workingDef_`).
+   - `apply(defs)` builds the complete layered outfit via `AccessoryFactory::buildOutfit` against the SMPL avatar mesh and rig.
+   - `advance(dt, motion, body)` updates all rigid and skinned frames and steps dynamic necklace chains every frame.
+   - `syncAppearance()` propagates material preset and color overrides directly to active parts with zero rebuild latency.
+   - Persistence roundtrips via `saveDefinitions`, `loadDefinitions`, `embedInOutfit`, and `applyFromOutfit`.
+
+2. **`AccessoriesRenderer` (`cpp/rendering/AccessoriesRenderer.h`)**:
+   - Dedicated renderer class integrated into `ViewportRenderer`.
+   - Draws worn accessory part meshes across slots 200..289 using `RenderPipeline::drawMesh`.
+   - Shares the registered `FootwearSurfaceShader` surface shader override to render finishes (metal, acetate, leather, twill) without adding new shader programs.
+   - Optional surface tracker visualization on slot 295.
+
+3. **`AccessoriesPanel` (`apps/desktop/src/AccessoriesPanel.h`)**:
+   - Hosted under the `Accessories` tab in the `Character & Garment Studio` window.
+   - Interactive outfit table with item selection, visibility toggles, and deletion.
+   - Full parameter editors for all 6 kinds (`Spectacles`, `Wristwatch`, `Ring`, `Necklace`, `Baseball Cap`, `Bangle`) with bounded slider ranges.
+   - Placement editor (offsets and rotations in bind space).
+   - Material slots (Primary, Secondary, Tertiary) with preset selection and base color overrides.
+   - Camera framing shortcuts (`Head`, `Chest`, `Left Wrist`, `Right Wrist`, `Hand`).
+   - Display toggles for wireframe, surface trackers, collision markers, and transparent parts.
+
+4. **Desktop CLI & Automation**:
+   - `--accessories-tab`: Opens directly to the Accessories studio tab.
+   - `--wearable-accessory <kind>`: Automatically builds and wears the specified accessory on launch (also supports `--accessory <kind>` for wearable kinds).
+   - `--accessories-file <file>`: Loads standalone accessories JSON at startup.
+   - Automated test `desktop_accessories_smoke`: headless 3-frame validation in CTest.
+   - Headless unit integration test `test_accessory_ui_integration`: validates full lifecycle, layering, appearance sync, motion advance, and persistence roundtrips.
+
+5. **Transparency & Material Deferral**:
+   - Order-independent transparency (OIT) and refraction are not yet supported in the current forward OpenGL `RenderPipeline`.
+   - Drawing transparent parts (spectacle lenses, ring gemstones) with the opaque footwear surface shader produces visually incorrect opaque blocks.
+   - Guard: `AccessoriesRenderer` enforces `if (!p.renderable || mat.transparent) continue;`, safely omitting transparent parts from the opaque drawing pass.
+   - In `AccessoriesPanel`, selecting a transparent preset (`LensClear`, `LensTinted`, `Gemstone`) displays an informational notice (`[!] Deferred: Transparent material requires OIT`), and the legacy `Transparent Parts` checkbox is cleanly disabled with an explanatory tooltip.
+   - Material choices remain fully preserved in saved definition data.
+

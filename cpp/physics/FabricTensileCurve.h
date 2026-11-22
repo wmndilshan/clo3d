@@ -207,6 +207,98 @@ public:
         return (Ksec > 0.0f) ? Ksec : E0;
     }
 
+    // Evaluates local tangent stiffness dT/d(strain) [N/m] for Newton-XPBD linearization
+    float evaluateTangentStiffness(float strain) const {
+        if (std::isnan(strain) || std::isinf(strain)) {
+            return fallbackLinearStiffness_N_m;
+        }
+        if (strain <= 0.0f) {
+            return 0.0f;
+        }
+        if (knots.size() < 2) {
+            return fallbackLinearStiffness_N_m;
+        }
+        if (strain <= knots.back().strain) {
+            for (size_t i = 0; i + 1 < knots.size(); ++i) {
+                if (strain >= knots[i].strain && strain <= knots[i + 1].strain) {
+                    float dEps = knots[i + 1].strain - knots[i].strain;
+                    if (dEps < 1e-7f) return fallbackLinearStiffness_N_m;
+                    return (knots[i + 1].tension_N_m - knots[i].tension_N_m) / dEps;
+                }
+            }
+        }
+        size_t n = knots.size();
+        float dEpsTerm = knots[n - 1].strain - knots[n - 2].strain;
+        float dTerm = knots[n - 1].tension_N_m - knots[n - 2].tension_N_m;
+        float terminalSlope = (dEpsTerm > 1e-7f) ? (dTerm / dEpsTerm) : fallbackLinearStiffness_N_m;
+        return (terminalSlope > 0.0f) ? terminalSlope : fallbackLinearStiffness_N_m;
+    }
+
+    // Evaluates secant and local tangent stiffness in a single pass over knots
+    // with identical arithmetic to separate evaluateSecantStiffness /
+    // evaluateTangentStiffness calls.
+    void evaluateSecantAndTangent(float strain, float& outSecant, float& outTangent) const {
+        if (std::isnan(strain) || std::isinf(strain)) {
+            outSecant = fallbackLinearStiffness_N_m;
+            outTangent = fallbackLinearStiffness_N_m;
+            return;
+        }
+        if (strain <= 0.0f) {
+            outSecant = 0.0f;
+            outTangent = 0.0f;
+            return;
+        }
+        if (knots.size() < 2) {
+            outSecant = fallbackLinearStiffness_N_m;
+            outTangent = fallbackLinearStiffness_N_m;
+            return;
+        }
+        const float dEps0 = knots[1].strain - knots[0].strain;
+        float E0 = (dEps0 > 1e-7f) ? ((knots[1].tension_N_m - knots[0].tension_N_m) / dEps0)
+                                   : fallbackLinearStiffness_N_m;
+        if (E0 <= 0.0f) E0 = fallbackLinearStiffness_N_m;
+
+        float T = 0.0f;
+        outTangent = fallbackLinearStiffness_N_m;
+        if (strain <= knots.back().strain) {
+            bool matched = false;
+            for (size_t i = 0; i + 1 < knots.size(); ++i) {
+                if (strain >= knots[i].strain && strain <= knots[i + 1].strain) {
+                    const float dEps = knots[i + 1].strain - knots[i].strain;
+                    if (dEps < 1e-7f) {
+                        T = knots[i].tension_N_m;
+                        outTangent = fallbackLinearStiffness_N_m;
+                    } else {
+                        const float dTen = knots[i + 1].tension_N_m - knots[i].tension_N_m;
+                        const float frac = (strain - knots[i].strain) / dEps;
+                        T = knots[i].tension_N_m + frac * dTen;
+                        outTangent = dTen / dEps;
+                    }
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                T = knots.back().tension_N_m;
+                const size_t n = knots.size();
+                const float dEpsTerm = knots[n - 1].strain - knots[n - 2].strain;
+                const float dTerm = knots[n - 1].tension_N_m - knots[n - 2].tension_N_m;
+                const float terminalSlope = (dEpsTerm > 1e-7f) ? (dTerm / dEpsTerm) : fallbackLinearStiffness_N_m;
+                outTangent = (terminalSlope > 0.0f) ? terminalSlope : fallbackLinearStiffness_N_m;
+            }
+        } else {
+            const size_t n = knots.size();
+            const float dEpsTerm = knots[n - 1].strain - knots[n - 2].strain;
+            const float dTerm = knots[n - 1].tension_N_m - knots[n - 2].tension_N_m;
+            float terminalSlope = (dEpsTerm > 1e-7f) ? (dTerm / dEpsTerm) : fallbackLinearStiffness_N_m;
+            if (terminalSlope <= 0.0f) terminalSlope = fallbackLinearStiffness_N_m;
+            T = knots[n - 1].tension_N_m + terminalSlope * (strain - knots[n - 1].strain);
+            outTangent = terminalSlope;
+        }
+        const float Ksec = T / strain;
+        outSecant = (Ksec > 0.0f) ? Ksec : E0;
+    }
+
     // Evaluates XPBD compliance alpha(epsilon) for a constraint with restLength and tributaryArea
     float evaluateCompliance(float strain, float restLength, float tributaryArea) const {
         if (strain <= 0.0f) {

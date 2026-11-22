@@ -37,6 +37,8 @@ struct RigidResult {
     FootwearRegion shellRegion = FootwearRegion::Upper;
     Vec3 shellLocal{0.0f};
     float shellTime = 0.0f;
+    Vec3 outsideLocal{0.0f};
+    float outsideTime = 0.0f;
     int frames = 0;
     double poseMs = 0, measureMs = 0;
 };
@@ -149,7 +151,10 @@ int main(int argc, char** argv) {
                     r.soleDepth = std::max(r.soleDepth, m.footThroughSoleDepth);
                     r.soleRemaining = std::min(r.soleRemaining, m.soleRemaining);
                     r.footOutside = std::max(r.footOutside, m.footOutsideShell);
-                    r.outsideDepth = std::max(r.outsideDepth, m.footOutsideDepth);
+                    if (m.footOutsideDepth > r.outsideDepth) {
+                        r.outsideDepth = m.footOutsideDepth; r.outsideTime = (fr + 1) * dt;
+                        r.outsideLocal = a.foot(s).measurements.frame.toLocal(body.renderMesh.vertices[m.footOutsideVertex]);   // bind position: where on the foot
+                    }
                     r.toePost = std::max(r.toePost, m.toePostInside);
                     r.attachment = std::max(r.attachment, trackers[i].maxDisplacement(a.foot(s), skinned.vertices));
                     frameBare = std::min(frameBare, m.footMinY);
@@ -224,6 +229,8 @@ int main(int argc, char** argv) {
                         r.poseMs / r.frames * 1e3, r.measureMs / r.frames);
             std::printf("METRIC footwear_shell kind=%s clip=\"%s\" shell_depth_mm=%.2f region=%s local_mm=%.0f,%.0f,%.0f shell_t=%.2f\n", label.c_str(), clip.name.c_str(), r.shellDepth * 1e3f,
                         footwearRegionKey(r.shellRegion), r.shellLocal.x * 1e3f, r.shellLocal.y * 1e3f, r.shellLocal.z * 1e3f, r.shellTime);
+            std::printf("METRIC footwear_outside kind=%s clip=\"%s\" outside_depth_mm=%.2f foot_local_mm=%.0f,%.0f,%.0f outside_t=%.2f\n", label.c_str(), clip.name.c_str(), r.outsideDepth * 1e3f,
+                        r.outsideLocal.x * 1e3f, r.outsideLocal.y * 1e3f, r.outsideLocal.z * 1e3f, r.outsideTime);
             std::fflush(stdout);
             CLO3D_CHECK(r.soleRemaining > 0.0f);   // the foot never breaks through the bottom of the sole
         }

@@ -131,3 +131,23 @@ That points to the solver's stiffness budget at fewer substeps, which global def
 The briefs do not show that a gusset would fix the boxer shorts. They are a different block, and the gusset was not tried on the trouser block.
 
 Shared finding: in both garments the deformation is in the front panel and at the leg crease, and Interactive is markedly worse at 4 substeps.
+
+## 2026-11-11: boxer briefs
+
+**Boxer briefs** use a trouser-style construction with a diamond crotch gusset and hem bands. The fit test fails one check: fitted stretch p95 11.5% against 10%. Motion is not tested. Details: BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md.
+
+The briefs are unchanged. The boxer shorts are unchanged; no gusset comparison has been made for them yet.
+
+## 2026-11-12: boxer briefs gusset shape
+
+A blunt-tipped hexagonal gusset was tried in place of the diamond, with the same corners, body, fabric and fit. It was worse: fitted p95 11.7–13.4% against 11.5%, with more stretch at the crotch-seam junctions, not less. The diamond remains the construction, and the fit gate is still not met. Details: BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 6. Briefs, boxer shorts and denim shorts are unchanged.
+
+Crotch-curve reshaping (2026-11-12, later) did not help either: 11.4–11.7%. Most of the stretch above 10% is in the thigh, waist and band regions, not at the crotch (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 7).
+
+The left/right asymmetry audit and the controlled sizing study (2026-11-12) found no construction defect: the hem-band asymmetry comes from the solver's processing order. The only passing combination (waist and hem ease 8%) moves the stretch into the crotch seams (29%) and loosens the elastic bands, so it was not adopted (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 8).
+
+Separating the gusset width from the thigh ease (2026-11-12; a garment-scoped `gussetWidth`, default off) removes the gusset overload that extra thigh ease caused. It does not bring the fitted p95 under 10% in either solver order (best 10.26%, reversed order only). At 8% thigh ease the leg stand-off reaches its 30 mm limit. Nothing was adopted (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 9).
+
+The waist/hip investigation (2026-11-12) found the actual cause of the boxer briefs' fit failure: the centre path was 5.5% short of the body's crotch length while the girth and the side length were sufficient. A boxer-briefs-only centre waist extension (1.5 / 2.5 cm, now the default) brings the fitted p95 to 9.29% (9.29–9.40% across processing orders, meshes and fit length), without moving stretch into the crotch seams. The boxer briefs are now fit-approved. The first motion run fails: every Accurate clip exceeds the 20% stretch limit (21.6–28.0%), and Spin exceeds the penetrating fraction. Motion policy for close-fit knits and elastic bindings remains open (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 10).
+
+The motion failure investigation (2026-11-12, latest) found that the motion stretch comes from the stance every ZD_ECN clip starts in (about 29 degrees of hip flexion, bent knees): holding it statically already gives 18.9-20.3%. The crossfade and the legs-apart fitting pose are not the cause, and narrower fitting poses fail the fit gate. Nothing was adopted; the boxer briefs are not motion-validated, and a material-model investigation is proposed (BOXER_BRIEFS_IMPLEMENTATION_AND_VALIDATION.md section 11).

@@ -83,10 +83,11 @@ struct TrouserStyle {
 class TrouserGarments {
 public:
     // Builds the block (widths from the body), the sewn garment and the fit settings.
-    static AvatarGarment build(const BodyLandmarks& L, const TrouserStyle& st, float spacing = 0.025f) {
-        AvatarGarment g;
-        const TrouserBlock b = block(L, st);
-        g.pattern = TrouserPatternGenerator::generate(b);
+    // Panel arrangements (2D -> 3D placement in the trouser fitting pose) of the block's five panels, in the order of
+    // TrouserPatternGenerator::generate: front-left, front-right, back-left, back-right, waistband. Shared with garments that
+    // build on the trouser block with their own panel outlines (BoxerBriefsGarments): a leg mapping accepts any point of its
+    // panel's pattern frame. Extracted unchanged from build() (2026-11-11; trouser fingerprints identical before and after).
+    static std::array<PanelArrangement, 5> arrangements(const BodyLandmarks& L, const TrouserStyle& st, const TrouserBlock& b) {
         const float waistY = L.waistBandY - st.waistDrop;
         const GirthProfile& T = L.trunk;
         const GirthProfile& G = L.leftLeg;
@@ -205,8 +206,16 @@ public:
             band.outwardHint = [=, &T](const Vec3& x) { return Vec3(x.x, 0.0f, x.z - T.sample(T.cz, waistY)); };
         }
         // Panel order matches TrouserPatternGenerator::generate: FL, FR, BL, BR, waistband.
-        g.sewn = SewnGarmentBuilder::build(g.pattern, {legPanel(1.0f, true), legPanel(-1.0f, true), legPanel(1.0f, false),
-                                                       legPanel(-1.0f, false), band}, spacing);
+        return {legPanel(1.0f, true), legPanel(-1.0f, true), legPanel(1.0f, false), legPanel(-1.0f, false), band};
+    }
+
+    static AvatarGarment build(const BodyLandmarks& L, const TrouserStyle& st, float spacing = 0.025f) {
+        AvatarGarment g;
+        const TrouserBlock b = block(L, st);
+        g.pattern = TrouserPatternGenerator::generate(b);
+        const float crotchY = L.crotchY;
+        const std::array<PanelArrangement, 5> arr = arrangements(L, st, b);
+        g.sewn = SewnGarmentBuilder::build(g.pattern, {arr[0], arr[1], arr[2], arr[3], arr[4]}, spacing);
         // Initial-penetration direction under the crotch. GarmentSimulation marches placed vertices that start within
         // two cloth thicknesses of the body along placedMesh.normals until clear. Under the crotch (|x| < 2 cm, below
         // the body's crotch) the gap between the thighs is narrower than that even in the fitting pose, and the
