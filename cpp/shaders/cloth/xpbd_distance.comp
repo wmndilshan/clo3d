@@ -20,10 +20,14 @@ struct DistanceConstraint {
     uint p2;
     float restLength;
     float compliance;
-    uint constraintType; // 0 = warp, 1 = weft, 2 = shear/linear
+    uint constraintType;      // 0 = warp, 1 = weft, 2 = shear/linear (used when cosWarp < 0)
     float tributaryArea;
-    float pad0;
-    float pad1;
+    float cosWarp;                // < 0 => legacy discrete constraintType fallback
+    float sinWarp;
+    float linearWarpK;
+    float linearWeftK;
+    float linearShearK;
+    uint allowNonlinearCurve;     // 1 = enabled, 0 = constant compliance
 };
 
 layout(std430, binding = 0) buffer PositionsBuffer { vec4 positions[]; };
@@ -42,9 +46,11 @@ uniform uint uConstraintCount;
 
 // Nonlinear tensile curves for Warp and Weft (up to 8 knots each: x = strain, y = tension N/m)
 uniform int uWarpKnotCount;
+uniform float uWarpFallbackK;
 uniform vec2 uWarpKnots[8];
 
 uniform int uWeftKnotCount;
+uniform float uWeftFallbackK;
 uniform vec2 uWeftKnots[8];
 
 // 1e7 (0.1 micron) instead of the previous 1e6: with per-constraint relaxation the corrections are r_j (~1/10) times
@@ -61,6 +67,7 @@ const float FIXED_POINT_SCALE = 10000000.0;
 // Modes 0 and 1 keep r_j = 1 exactly (legacy behaviour, unchanged).
 layout(std430, binding = 14) buffer ValenceBuffer { uint valence[]; };
 uniform uint uWeightingMode;
+uniform float uLambdaScale;
 float relaxFactor(uint vs[4], float ws[4], int n) {
     if (uWeightingMode != 2u) return 1.0;
     float mx = 1.0;
@@ -78,87 +85,361 @@ void atomicAddCorrection(uint particle, vec3 delta) {
     atomicAdd(correctionCount[particle], 1u);
 }
 
-float evaluateNonlinearCompliance(float eps, vec2 knots[8], int count, float fallbackCompliance, float restLength, float tribArea) {
-    if (count < 2) return fallbackCompliance;
+// Partition-of-unity continuous orthotropic stretch-stiffness blend matching
+// XPBDConstraints.h::blendOrthotropicStretchStiffness verbatim.
+float blendOrthotropicStretchStiffnessGLSL(float cosWarp, float sinWarp,
+                                             float Kwarp, float Kweft, float Kshear) {
+    float cos2 = cosWarp * cosWarp;
+    float sin2 = sinWarp * sinWarp;
+    float t = 2.0 * cosWarp * sinWarp;
+    float wWarp = (1.0 - t) * cos2;
+    float wWeft = (1.0 - t) * sin2;
+    float wShear = t;
+    return wWarp * Kwarp + wWeft * Kweft + wShear * Kshear;
+}
+
+// Matches FabricTensileCurve::evaluateSecantStiffness verbatim:
+// - eps <= 0 -> 0 (compression slack)
+// - 0 < eps < 1e-5 -> initial tangent E0 = dT0 / dEps0
+// - eps >= 1e-5 -> T(eps) / eps (with terminal slope extrapolation above final knot)
+float evaluateSecantStiffnessGLSL(float eps, vec2 knots[8], int count, float fallbackLinearK) {
+    if (eps <= 0.0) return 0.0;
+    if (count < 2) return fallbackLinearK;
+
+    float dEps0 = knots[1].x - knots[0].x;
+    float E0 = (dEps0 > 1e-7) ? ((knots[1].y - knots[0].y) / dEps0) : fallbackLinearK;
+    if (E0 <= 0.0) E0 = fallbackLinearK;
+
+    if (eps < 1e-5) {
+        return E0;
+    }
 
     float T = 0.0;
+    if (eps <= knots[count - 1].x) {
+        bool found = false;
+        for (int k = 0; k < count - 1; ++k) {
+            if (eps >= knots[k].x && eps <= knots[k + 1].x) {
+                float dEps = knots[k + 1].x - knots[k].x;
+                if (dEps < 1e-7) {
+                    T = knots[k].y;
+                } else {
+                    float frac = (eps - knots[k].x) / dEps;
+                    T = knots[k].y + frac * (knots[k + 1].y - knots[k].y);
+                }
+                found = true;
+                break;
+            }
+        }
+        if (!found) T = knots[count - 1].y;
+    } else {
+        float dEpsTerm = knots[count - 1].x - knots[count - 2].x;
+        float dTerm = knots[count - 1].y - knots[count - 2].y;
+        float slope = (dEpsTerm > 1e-7) ? (dTerm / dEpsTerm) : fallbackLinearK;
+        if (slope <= 0.0) slope = fallbackLinearK;
+        T = knots[count - 1].y + slope * (eps - knots[count - 1].x);
+    }
+
+    float Ksec = T / eps;
+    return (Ksec > 0.0) ? Ksec : E0;
+}
+
+// Matches FabricTensileCurve::evaluateTangentStiffness verbatim for Newton-XPBD
+// contraction across steep C^0 knees and locking walls (where K_tan >> K_sec).
+float evaluateTangentStiffnessGLSL(float eps, vec2 knots[8], int count, float fallbackLinearK) {
+    if (eps <= 0.0) return 0.0;
+    if (count < 2) return fallbackLinearK;
+
     if (eps <= knots[count - 1].x) {
         for (int k = 0; k < count - 1; ++k) {
             if (eps >= knots[k].x && eps <= knots[k + 1].x) {
                 float dEps = knots[k + 1].x - knots[k].x;
-                float frac = (dEps > 1e-7) ? (eps - knots[k].x) / dEps : 0.0;
-                T = knots[k].y + frac * (knots[k + 1].y - knots[k].y);
-                break;
+                if (dEps < 1e-7) return fallbackLinearK;
+                return (knots[k + 1].y - knots[k].y) / dEps;
             }
         }
-    } else {
-        // Extrapolation beyond final knot using terminal slope
-        float dEpsTerm = knots[count - 1].x - knots[count - 2].x;
-        float dTerm = knots[count - 1].y - knots[count - 2].y;
-        float slope = (dEpsTerm > 1e-7) ? (dTerm / dEpsTerm) : 1000.0;
-        T = knots[count - 1].y + slope * (eps - knots[count - 1].x);
     }
+    float dEpsTerm = knots[count - 1].x - knots[count - 2].x;
+    float dTerm = knots[count - 1].y - knots[count - 2].y;
+    float slope = (dEpsTerm > 1e-7) ? (dTerm / dEpsTerm) : fallbackLinearK;
+    return (slope > 0.0) ? slope : fallbackLinearK;
+}
 
-    float Ksec = T / (eps > 1e-7 ? eps : 1e-7);
-    if (Ksec > 0.0 && tribArea > 1e-9 && restLength > 1e-9) {
-        return (restLength * restLength) / (Ksec * tribArea);
+// Evaluates directional spring secant stiffness K_sec_spring = K_eff * A_trib / L0^2.
+// Returns false iff the spring is completely slack (zero stiffness) at `strain`.
+bool evalDirectionalSpringSecantGLSL(DistanceConstraint c, float strain,
+                                     bool hasWarpCurve, bool hasWeftCurve,
+                                     out float outSpringSecant) {
+    outSpringSecant = 0.0;
+    if ((!hasWarpCurve && !hasWeftCurve) || c.tributaryArea <= 1e-9) {
+        outSpringSecant = (c.compliance > 1e-12) ? (1.0 / c.compliance) : 1e12;
+        return true;
     }
-    return fallbackCompliance;
+    float geomScale = c.tributaryArea / (c.restLength * c.restLength);
+    if (c.cosWarp >= 0.0) {
+        float fallbackK = (c.compliance > 1e-12 && c.restLength > 1e-7)
+            ? (c.restLength * c.restLength) / (c.compliance * c.tributaryArea)
+            : 0.0;
+        float kWarpLin = (c.linearWarpK > 0.0) ? c.linearWarpK : fallbackK;
+        float kWeftLin = (c.linearWeftK > 0.0) ? c.linearWeftK : fallbackK;
+        float kShear = (c.linearShearK > 0.0) ? c.linearShearK : 0.5 * (kWarpLin + kWeftLin);
+
+        float kWarp = hasWarpCurve
+            ? (strain > 0.0 ? evaluateSecantStiffnessGLSL(strain, uWarpKnots, uWarpKnotCount, kWarpLin) : 0.0)
+            : kWarpLin;
+        float kWeft = hasWeftCurve
+            ? (strain > 0.0 ? evaluateSecantStiffnessGLSL(strain, uWeftKnots, uWeftKnotCount, kWeftLin) : 0.0)
+            : kWeftLin;
+
+        float kEff = blendOrthotropicStretchStiffnessGLSL(c.cosWarp, c.sinWarp, kWarp, kWeft, kShear);
+        if (kEff <= 1e-9) return false;
+        outSpringSecant = kEff * geomScale;
+        return true;
+    } else if (c.constraintType == 0u && hasWarpCurve) {
+        if (strain <= 0.0) return false;
+        float kSec = evaluateSecantStiffnessGLSL(strain, uWarpKnots, uWarpKnotCount, uWarpFallbackK);
+        if (kSec > 0.0) {
+            outSpringSecant = kSec * geomScale;
+            return true;
+        }
+        return false;
+    } else if (c.constraintType == 1u && hasWeftCurve) {
+        if (strain <= 0.0) return false;
+        float kSec = evaluateSecantStiffnessGLSL(strain, uWeftKnots, uWeftKnotCount, uWeftFallbackK);
+        if (kSec > 0.0) {
+            outSpringSecant = kSec * geomScale;
+            return true;
+        }
+        return false;
+    }
+    outSpringSecant = (c.compliance > 1e-12) ? (1.0 / c.compliance) : 1e12;
+    return true;
+}
+
+float evalForceAtStrainGLSL(DistanceConstraint c, float eVal, bool hasWarpCurve, bool hasWeftCurve) {
+    if (eVal == 0.0) return 0.0;
+    float kS = 0.0;
+    if (!evalDirectionalSpringSecantGLSL(c, eVal, hasWarpCurve, hasWeftCurve, kS)) return 0.0;
+    return kS * (eVal * c.restLength);
+}
+
+// Safeguarded monotone 1D secant-bisection matching CPU XPBDConstraints.h::solveDistance
+// for C^0 knee and unilateral slack boundary crossings.
+float solveMonotoneBracketGLSL(DistanceConstraint c, bool hasWarpCurve, bool hasWeftCurve,
+                               float eps, float wSum, float invL, float invDt2,
+                               float currentLambda, float lo, float rLo, float hi, float rHi, float tol) {
+    if (lo > hi) {
+        float t = lo; lo = hi; hi = t;
+        t = rLo; rLo = rHi; rHi = t;
+    }
+    float best = 0.5 * (lo + hi);
+    int stall = 0;
+    bool lastMovedLo = false;
+    for (int bs = 0; bs < 12; ++bs) {
+        float dS = rHi - rLo;
+        float mid = (stall >= 2 || abs(dS) <= 1e-12)
+            ? 0.5 * (lo + hi)
+            : (lo - rLo * (hi - lo) / dS);
+        float margin = 0.01 * (hi - lo);
+        mid = clamp(mid, lo + margin, hi - margin);
+        float rM = evalForceAtStrainGLSL(c, eps + (wSum * mid) * invL, hasWarpCurve, hasWeftCurve)
+                 + (currentLambda + mid) * invDt2;
+        best = mid;
+        if (abs(rM) <= tol || (hi - lo) <= 1e-12 * max(1.0, abs(mid))) break;
+        bool moveLo = ((rLo <= 0.0 && rM <= 0.0) || (rLo >= 0.0 && rM >= 0.0));
+        if (bs > 0 && moveLo == lastMovedLo) {
+            ++stall;
+        } else {
+            stall = 0;
+        }
+        lastMovedLo = moveLo;
+        if (moveLo) { lo = mid; rLo = rM; } else { hi = mid; rHi = rM; }
+    }
+    return best;
 }
 
 void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= uConstraintCount) return;
 
+    float currentLambda = distanceLambdas[i] * uLambdaScale;
+
     DistanceConstraint c = constraints[i];
     float w1 = invMass[c.p1];
     float w2 = invMass[c.p2];
     float wSum = w1 + w2;
-    if (wSum <= 0.0) return;
+    if (wSum <= 0.0) {
+        if (uLambdaScale != 1.0) distanceLambdas[i] = currentLambda;
+        return;
+    }
 
     vec3 delta = positions[c.p1].xyz - positions[c.p2].xyz;
     float dist = length(delta);
-    if (dist < 1e-7) return;
+    if (dist < 1e-7) {
+        if (uLambdaScale != 1.0) distanceLambdas[i] = currentLambda;
+        return;
+    }
 
     vec3 n = delta / dist;
     float C = dist - c.restLength;
-    float eps = C / (c.restLength > 1e-7 ? c.restLength : 1.0);
+    float invL = (c.restLength > 1e-7) ? (1.0 / c.restLength) : 1.0;
+    float eps = C * invL;
+    float invDt2 = 1.0 / (uSubstepDt * uSubstepDt);
 
-    // Compression handling: in-plane compression causes fabric slack/wrinkling (zero tension)
-    if (c.constraintType == 0u && uWarpKnotCount >= 2) {
-        if (eps <= 0.0) {
-            distanceLambdas[i] = 0.0;
-            return;
-        }
-    } else if (c.constraintType == 1u && uWeftKnotCount >= 2) {
-        if (eps <= 0.0) {
-            distanceLambdas[i] = 0.0;
-            return;
-        }
-    }
-
-    // Evaluate effective compliance
+    // Evaluate secant & tangent spring stiffness matching CPU XPBDConstraints.h::
+    // evaluateDirectionalSpringStiffnessAndTangent so steep C^0 knees (K_tan >> K_sec)
+    // satisfy the consistent valence-relaxed Jacobi contraction bound |1 - r*K_tan/K_step| < 1.
     float compliance = c.compliance;
-    if (c.constraintType == 0u && uWarpKnotCount >= 2 && eps > 0.0) {
-        compliance = evaluateNonlinearCompliance(eps, uWarpKnots, uWarpKnotCount, c.compliance, c.restLength, c.tributaryArea);
-    } else if (c.constraintType == 1u && uWeftKnotCount >= 2 && eps > 0.0) {
-        compliance = evaluateNonlinearCompliance(eps, uWeftKnots, uWeftKnotCount, c.compliance, c.restLength, c.tributaryArea);
+    float springSecant = (c.compliance > 1e-12) ? (1.0 / c.compliance) : 1e12;
+    float springTangent = springSecant;
+    bool isSlack = false;
+    bool usedNonlinearCurve = false;
+    bool hasWarpCurve = (c.allowNonlinearCurve != 0u) && (uWarpKnotCount >= 2);
+    bool hasWeftCurve = (c.allowNonlinearCurve != 0u) && (uWeftKnotCount >= 2);
+
+    if ((hasWarpCurve || hasWeftCurve) && c.tributaryArea > 1e-9) {
+        float geomScale = c.tributaryArea / (c.restLength * c.restLength);
+        if (c.cosWarp >= 0.0) {
+            usedNonlinearCurve = true;
+            float fallbackK = (c.compliance > 1e-12 && c.restLength > 1e-7)
+                ? (c.restLength * c.restLength) / (c.compliance * c.tributaryArea)
+                : 0.0;
+            float kWarpLin = (c.linearWarpK > 0.0) ? c.linearWarpK : fallbackK;
+            float kWeftLin = (c.linearWeftK > 0.0) ? c.linearWeftK : fallbackK;
+            float kShear = (c.linearShearK > 0.0) ? c.linearShearK : 0.5 * (kWarpLin + kWeftLin);
+
+            float kWarpSec = hasWarpCurve
+                ? (eps > 0.0 ? evaluateSecantStiffnessGLSL(eps, uWarpKnots, uWarpKnotCount, kWarpLin) : 0.0)
+                : kWarpLin;
+            float kWeftSec = hasWeftCurve
+                ? (eps > 0.0 ? evaluateSecantStiffnessGLSL(eps, uWeftKnots, uWeftKnotCount, kWeftLin) : 0.0)
+                : kWeftLin;
+
+            float kEffSec = blendOrthotropicStretchStiffnessGLSL(c.cosWarp, c.sinWarp, kWarpSec, kWeftSec, kShear);
+            if (kEffSec <= 1e-9) {
+                isSlack = true;
+            } else {
+                float kWarpTan = hasWarpCurve
+                    ? (eps > 0.0 ? evaluateTangentStiffnessGLSL(eps, uWarpKnots, uWarpKnotCount, kWarpLin) : 0.0)
+                    : kWarpLin;
+                float kWeftTan = hasWeftCurve
+                    ? (eps > 0.0 ? evaluateTangentStiffnessGLSL(eps, uWeftKnots, uWeftKnotCount, kWeftLin) : 0.0)
+                    : kWeftLin;
+                float kEffTan = blendOrthotropicStretchStiffnessGLSL(c.cosWarp, c.sinWarp, kWarpTan, kWeftTan, kShear);
+                springSecant = kEffSec * geomScale;
+                springTangent = max(kEffTan * geomScale, 0.1 * springSecant);
+                compliance = 1.0 / springSecant;
+            }
+        } else if (c.constraintType == 0u && hasWarpCurve) {
+            if (eps <= 0.0) {
+                isSlack = true;
+            } else {
+                float kSec = evaluateSecantStiffnessGLSL(eps, uWarpKnots, uWarpKnotCount, uWarpFallbackK);
+                if (kSec > 0.0) {
+                    usedNonlinearCurve = true;
+                    float kTan = evaluateTangentStiffnessGLSL(eps, uWarpKnots, uWarpKnotCount, uWarpFallbackK);
+                    springSecant = kSec * geomScale;
+                    springTangent = max(kTan * geomScale, 0.1 * springSecant);
+                    compliance = 1.0 / springSecant;
+                }
+            }
+        } else if (c.constraintType == 1u && hasWeftCurve) {
+            if (eps <= 0.0) {
+                isSlack = true;
+            } else {
+                float kSec = evaluateSecantStiffnessGLSL(eps, uWeftKnots, uWeftKnotCount, uWeftFallbackK);
+                if (kSec > 0.0) {
+                    usedNonlinearCurve = true;
+                    float kTan = evaluateTangentStiffnessGLSL(eps, uWeftKnots, uWeftKnotCount, uWeftFallbackK);
+                    springSecant = kSec * geomScale;
+                    springTangent = max(kTan * geomScale, 0.1 * springSecant);
+                    compliance = 1.0 / springSecant;
+                }
+            }
+        }
     }
 
-    float alphaTilde = compliance / (uSubstepDt * uSubstepDt);
-
-    // Multi-iteration XPBD with persistent Lagrange multiplier:
-    // deltaLambda = (-C - alphaTilde * lambda) / (wSum + alphaTilde)
-    // Within each substep, lambda accumulates across solver iterations.
-    float currentLambda = distanceLambdas[i];
-    float deltaLambda = (-C - alphaTilde * currentLambda) / (wSum + alphaTilde);
-    if (isnan(deltaLambda) || isinf(deltaLambda)) return;
+    if (isSlack) {
+        if (currentLambda != 0.0) {
+            uint vsS[4] = uint[4](c.p1, c.p2, 0u, 0u);
+            float wsS[4] = float[4](w1, w2, 0.0, 0.0);
+            float rS = relaxFactor(vsS, wsS, 2);
+            float dLamS = rS * (-currentLambda);
+            float cTrial = C + wSum * dLamS;
+            float fTrial = (currentLambda < 0.0 && cTrial > 0.0)
+                ? evalForceAtStrainGLSL(c, cTrial * invL, hasWarpCurve, hasWeftCurve)
+                : 0.0;
+            if (fTrial > 0.0) {
+                float lo = max(0.0, -C / wSum);
+                float rLo = (currentLambda + lo) * invDt2;
+                float rHi = fTrial + (currentLambda + dLamS) * invDt2;
+                if (rLo < 0.0 && rHi > 0.0) {
+                    dLamS = solveMonotoneBracketGLSL(
+                        c, hasWarpCurve, hasWeftCurve, eps, wSum, invL, invDt2, currentLambda,
+                        lo, rLo, dLamS, rHi, 1e-5 * max(1.0, abs(rHi)));
+                }
+            }
+            if (isnan(dLamS) || isinf(dLamS)) return;
+            distanceLambdas[i] = currentLambda + dLamS;
+            vec3 corrS = dLamS * n;
+            if (w1 > 0.0) atomicAddCorrection(c.p1, w1 * corrS);
+            if (w2 > 0.0) atomicAddCorrection(c.p2, -w2 * corrS);
+        } else if (uLambdaScale != 1.0) {
+            distanceLambdas[i] = 0.0;
+        }
+        return;
+    }
 
     uint vsD[4] = uint[4](c.p1, c.p2, 0u, 0u);
     float wsD[4] = float[4](w1, w2, 0.0, 0.0);
     float r = relaxFactor(vsD, wsD, 2);
-    distanceLambdas[i] = currentLambda + r * deltaLambda;
-    vec3 corr = (r * deltaLambda) * n;
+
+    float dLam = 0.0;
+    if (!usedNonlinearCurve) {
+        float alphaTilde = compliance / (uSubstepDt * uSubstepDt);
+        dLam = r * ((-C - alphaTilde * currentLambda) / (wSum + alphaTilde));
+    } else {
+        float f0 = springSecant * C;
+        float r0 = f0 + currentLambda * invDt2;
+        float fLam = abs(currentLambda);
+        float fEl = max(abs(f0) * uSubstepDt * uSubstepDt, 1e-15);
+        float alphaBlend = clamp(2.0 * fLam / fEl, 0.0, 1.0);
+        // Valence-aware tangent floor: guarantees Jacobi contraction r * K_tan / kStep <= 1.0 < 2.0
+        // across arbitrary steep C^0 knees without over-damping moderate J-curves at interactive valence.
+        float kRelaxedTan = max(springSecant, r * springTangent);
+        float kStep = springSecant + alphaBlend * (kRelaxedTan - springSecant);
+        dLam = r * (-r0 / (wSum * kStep + invDt2));
+
+        // Guard the actual relaxed step dLam against slack-boundary or C^0-knee overshoot.
+        float tol = 1e-5 * max(1.0, abs(r0));
+        float epsActual = eps + (wSum * dLam) * invL;
+        float kCompCheck = 0.0;
+        bool activeInCompression = (epsActual < 0.0) &&
+            evalDirectionalSpringSecantGLSL(c, epsActual, hasWarpCurve, hasWeftCurve, kCompCheck);
+        bool slackAtZero = !evalDirectionalSpringSecantGLSL(c, -1e-6, hasWarpCurve, hasWeftCurve, kCompCheck);
+        if (epsActual <= 0.0 && !activeInCompression && slackAtZero) {
+            float dLamZero = -C / wSum;
+            float rZero = (currentLambda + dLamZero) * invDt2;
+            if (rZero >= 0.0) {
+                dLam = r * (-currentLambda);
+            } else {
+                dLam = solveMonotoneBracketGLSL(
+                    c, hasWarpCurve, hasWeftCurve, eps, wSum, invL, invDt2, currentLambda,
+                    dLamZero, rZero, 0.0, r0, tol);
+            }
+        } else {
+            float rActual = evalForceAtStrainGLSL(c, epsActual, hasWarpCurve, hasWeftCurve)
+                          + (currentLambda + dLam) * invDt2;
+            if (r0 * rActual < 0.0 && abs(rActual) > 0.05 * abs(r0)) {
+                dLam = solveMonotoneBracketGLSL(
+                    c, hasWarpCurve, hasWeftCurve, eps, wSum, invL, invDt2, currentLambda,
+                    0.0, r0, dLam, rActual, tol);
+            }
+        }
+    }
+    if (isnan(dLam) || isinf(dLam)) return;
+
+    distanceLambdas[i] = currentLambda + dLam;
+    vec3 corr = dLam * n;
 
     if (w1 > 0.0) atomicAddCorrection(c.p1, w1 * corr);
     if (w2 > 0.0) atomicAddCorrection(c.p2, -w2 * corr);

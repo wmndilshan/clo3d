@@ -20,6 +20,8 @@
 #include "ReconstructionWorkspacePanel.h"
 #include "FootwearPanel.h"
 #include "AccessoriesPanel.h"
+#include "PatternWorkspacePanel.h"
+#include "OutfitWorkspacePanel.h"
 
 namespace clo3d {
 namespace ui {
@@ -63,6 +65,28 @@ public:
     );
 
     SceneOverlayBounds sceneOverlayBounds() const;
+    // Render capture requested from the UI ("Render image"): the main loop reads the 3D scene region after rendering
+    // and writes the PNG, then reports back with reportCapture.
+    bool consumeCaptureRequest(std::string& path) {
+        if (outfitWorkspace_.renderRequested) {   // Outfit Builder "Render image" (phase 13)
+            outfitWorkspace_.renderRequested = false;
+            path = outfitWorkspace_.renderPath();
+            captureFromOutfit_ = true;
+            return true;
+        }
+        if (!patternWorkspace_.renderRequested) return false;
+        patternWorkspace_.renderRequested = false;
+        path = patternWorkspace_.renderPath;
+        captureFromOutfit_ = false;
+        return true;
+    }
+    void reportCapture(bool ok, const std::string& path) {
+        projectMessage_ = ok ? "Rendered " + path : "Render failed: " + path;
+        if (captureFromOutfit_) outfitWorkspace_.renderDone(ok, path);
+    }
+    OutfitWorkspacePanel& outfitWorkspace() { return outfitWorkspace_; }
+    const PatternWorkspacePanel& patternWorkspace() const { return patternWorkspace_; }
+    const std::string& projectMessage() const { return projectMessage_; }
 
     WorkspaceType getActiveWorkspace() const { return activeWorkspace_; }
     void setWorkspace(WorkspaceType ws) { activeWorkspace_ = ws; }
@@ -86,9 +110,22 @@ private:
     bool bottomPanelCollapsed_ = false;
     bool showCommandPalette_ = false;
     bool showDeveloperDiagnostics_ = false;
+    bool showNewProjectModal_ = false;
+    bool showOpenProjectModal_ = false;
+    bool showSaveAsModal_ = false;
+    char projectPath_[260] = "projects/active_garment.clo3d.json";
+    char projectName_[128] = "Atelier Project";
+    int newDocKindIndex_ = 4;
+    std::string projectMessage_;
+    std::string lastSubmittedPrompt_;
+    std::string pendingApprovalPrompt_;
+    std::string lastAgentDocumentPath_;
 
     // Sub-editors & panels
     PatternEditor patternEditor_;
+    PatternWorkspacePanel patternWorkspace_;   // editable pattern documents (design commands)
+    OutfitWorkspacePanel outfitWorkspace_;     // multi-garment outfit documents (Phase 12; design commands)
+    bool captureFromOutfit_ = false;
     VisionAnalysisPanel visionPanel_;
     ConstructionTreePanel constructionTree_;
     ReconstructionWorkspacePanel reconstructionPanel_;
@@ -98,9 +135,23 @@ private:
     char aiPrompt_[256] = "Create an oversized T-shirt with 3cm longer sleeves";
     std::future<BackendCallResult> agentRequest_;
     bool agentRequestActive_ = false;
+    // Long-running agent jobs (e.g. engine garment analysis): followed until terminal, polled one at a time
+    // (GET /api/v1/jobs/{id}); the engine's report is shown when the job completes.
+    struct AgentJob {
+        std::string id, tool, status = "RUNNING", report, error;
+        double progress = 0.0;
+    };
+    std::vector<AgentJob> agentJobs_;
+    std::future<BackendCallResult> jobPoll_;
+    bool jobPollActive_ = false;
+    size_t jobPollIndex_ = 0;
+    double lastJobPoll_ = 0.0;
+    std::future<BackendCallResult> jobCancel_;
+    bool jobCancelActive_ = false;
+    void pollAgentJobs();
     std::string agentStatus_ = "Backend idle";
     std::string agentRequestId_;
-    uint64_t agentRevision_ = 1;
+    uint64_t agentRevision_ = 0;
     bool sceneOverlayValid_ = false;
     ImVec2 sceneOverlayOrigin_ = ImVec2(0.0f, 0.0f);
     ImVec2 sceneOverlaySize_ = ImVec2(0.0f, 0.0f);
@@ -140,6 +191,13 @@ private:
         bool useGPUBackend,
         float lastSimStepMs
     );
+    void renderProjectModals();
+    // Phase 14: Save / Discard / Cancel for a pending document replacement (SimulationSession::replaceDocument).
+    void renderUnsavedChangesDialog();
+    bool unsavedDialogOpen_ = false;
+    char unsavedSavePath_[260] = "";
+    std::string unsavedDialogMessage_;
+    void submitAgentRequest(const std::string& prompt, bool approved);
     // Character & garment studio window (avatar, animation, garment fitting, rendering controls).
     void renderCharacterStudio(SimulationSession& session);
 public:
@@ -170,8 +228,31 @@ public:
     // Colour and roughness from the current garment's fabric preset (called when the garment or preset changes).
     void applyFabricLook(const SimulationSession& session) {
         if (session.garmentKind() == GarmentKind::LegacyShell) return;
+        if (session.hasActiveDocument() && session.garmentDocument().appearance.customColor) {
+            const auto& app = session.garmentDocument().appearance;
+            viewOptions_.garmentColor = app.color;
+            viewOptions_.garmentRoughness = app.roughness;
+            viewOptions_.showDetails = app.showDetails;
+            return;
+        }
         viewOptions_.garmentColor = session.fabric().baseColor;
         viewOptions_.garmentRoughness = session.fabric().roughness;
+        if (session.isDocumentGarment()) applySceneSettings(session, true);
+    }
+
+    // Document scene settings (render-only): background, light (exposure), avatar visibility, and with `camera` the
+    // camera preset (three_quarter = the front preset orbited 35 degrees).
+    void applySceneSettings(const SimulationSession& session, bool camera) {
+        const auto& sc = session.garmentDocument().scene;
+        viewOptions_.background = sc.background;
+        viewOptions_.exposure = sc.lightIntensity;
+        viewOptions_.showAvatar = sc.showAvatar;
+        if (!camera) return;
+        if (sc.camera == "back") camera_.applyPreset(Camera::Preset::Back);
+        else if (sc.camera == "left") camera_.applyPreset(Camera::Preset::Left);
+        else if (sc.camera == "right") camera_.applyPreset(Camera::Preset::Right);
+        else camera_.applyPreset(Camera::Preset::Front);
+        if (sc.camera == "three_quarter") { camera_.yaw += 35.0f; camera_.setFraming(camera_.target.y, camera_.distance); }
     }
 
 private:

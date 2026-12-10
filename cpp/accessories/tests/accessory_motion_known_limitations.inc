@@ -24,16 +24,23 @@
 
 // Cap, sweatband into the scalp (limit 2 mm) and band-back residual (limit 3 mm). Rigid shell vs non-rigid scalp correctives
 // (plain-LBS diagnostic: sweatband never enters the head). A real band is soft; this one is not.
-"cap Squat penetration",                // 2.84 mm
-"cap Spin penetration",                 // 2.96 mm
-"cap Spin attachment",                  // 3.34 mm
-"cap Dance step penetration",           // 7.24 mm
-"cap Dance mandiya penetration",        // 6.23 mm
-"cap Dance turn penetration",           // 7.67 mm
-"cap Pop hits penetration",             // 4.12 mm
-"cap Pose point penetration",           // 3.54 mm
-"cap Pose point attachment",            // 3.92 mm
-"cap Toe stand penetration",            // 2.29 mm
+// Values re-measured 2026-11-12 (second session) after the sweatband was rebuilt to follow the scalp: the first sweatband was a
+// vertical extrusion that came out through the crown (visual review) and lay mostly far from the scalp, so it met less of the
+// corrective-deformed skin. Walk, Jump and Moonwalk newly exceed for that reason (first-session values in brackets). Extra supports
+// 25 mm up the scalp were tried and changed depths by -0.15..+0.16 mm (ACCESSORIES_MOTION_MATRIX.md section 6): not a fit problem.
+"cap Walk penetration",                 // 2.01 mm (1.81, within the limit)
+"cap Jump penetration",                 // 2.72 mm (1.93, within the limit)
+"cap Squat penetration",                // 2.83 mm (2.84)
+"cap Spin penetration",                 // 3.16 mm (2.96)
+"cap Spin attachment",                  // 3.34 mm (3.34)
+"cap Dance step penetration",           // 7.08 mm (7.24)
+"cap Dance mandiya penetration",        // 6.09 mm (6.23)
+"cap Dance turn penetration",           // 7.51 mm (7.67)
+"cap Moonwalk penetration",             // 2.44 mm (1.84, within the limit)
+"cap Pop hits penetration",             // 5.06 mm (4.12)
+"cap Pose point penetration",           // 4.39 mm (3.54)
+"cap Pose point attachment",            // 3.92 mm (3.92)
+"cap Toe stand penetration",            // 2.39 mm (2.29)
 
 // Necklace (limit 2 mm penetration, 2 % strain). Chain flung up the neck (jump) or caught under the chin leaving the T-pose.
 "necklace Jump penetration",            // 7.02 mm

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -11,11 +12,18 @@
 #include "cpp/fitting/AvatarGarments.h"
 #include "cpp/fitting/BlouseGarments.h"
 #include "cpp/fitting/FabricPresets.h"
+#include "cpp/fitting/GarmentDocument.h"
+#include "cpp/fitting/DocumentLifecycle.h"
+#include "cpp/fitting/PatternCommands.h"
 #include "cpp/fitting/TrouserGarments.h"
 #include "cpp/fitting/BriefsGarments.h"
 #include "cpp/fitting/BoxerBriefsGarments.h"
 #include "cpp/fitting/SareeOutfit.h"
 #include "cpp/fitting/OutfitBuildJob.h"
+#include "cpp/fitting/OutfitAnalysis.h"
+#include <map>
+#include "DocumentOutfitJob.h"
+#include "cpp/rendering/TextureImage.h"
 #include "cpp/fitting/SchoolUniformGarments.h"
 #include "cpp/physics/LayerPenetrationClassifier.h"
 #include "cpp/fitting/BodyColliderSetup.h"
@@ -56,7 +64,8 @@ public:
         lastStepMs_ = 0.0f;
         if (!initialized_) return;
         pollOutfitJob();
-        if (outfitJob_.busy()) { updateBody(); return; }   // the fitting pose is held while the outfit is prepared
+        pollDocumentOutfitJob();
+        if (outfitJob_.busy() || docOutfitJob_.busy()) { updateBody(); return; }   // the fitting pose is held while the outfit is prepared
         if (collisionDiagnostics_ && (++diagnosticFrame_ % 15) == 0) refreshCollisionDiagnostic();
         if (!garmentSim_.fitActive()) motion_.advance(frameDt);
         updateBody();
@@ -107,7 +116,29 @@ public:
     // Builds the garment for the avatar and starts fitting it in its fitting pose. Legacy shell garments have no
     // seams and are only pinned. `fabric`: preset override (default: the garment's own preset); a preset changes
     // the cloth's simulation parameters, so the garment is rebuilt and re-fitted.
-    void selectGarment(GarmentKind kind, bool startFitting = true, int fabric = -1) {
+    // Switching to another garment replaces the open document (each registered garment opens its own default
+    // document), so it goes through the same unsaved-changes guard as New / Open (phase 14). Returns false when the
+    // switch did not happen (a confirmation is pending; status() says why).
+    bool selectGarment(GarmentKind kind, bool startFitting = true, int fabric = -1) {
+        if (kind == GarmentKind::CustomPattern) {   // built from its document only: not a replacement
+            std::string m;
+            if (isDocumentDrivenKind(currentDoc_.garmentKind)) rebuildFromDocument(startFitting, m);
+            return true;
+        }
+        std::string m;
+        const bool ok = replaceDocument(std::string("Switch to ") + garmentKindName(kind),
+                                        [this, kind, startFitting, fabric](std::string& out) {
+                                            selectGarmentNow(kind, startFitting, fabric);
+                                            out = std::string("Switched to ") + garmentKindName(kind);
+                                            return true;
+                                        }, m);
+        if (!ok) status_ = m;
+        return ok;
+    }
+private:
+    void selectGarmentNow(GarmentKind kind, bool startFitting, int fabric) {
+        if (docOutfitJob_.busy() || docOutfitJob_.state() != DocumentOutfitJob::State::Idle) { docOutfitJob_.cancel(); docOutfitJob_.acknowledge(); }
+        outfitResult_ = outfit::Result{};
         if (outfitJob_.busy() || outfitJob_.state() != OutfitBuildJob::State::Idle) { outfitJob_.cancel(); outfitJob_.acknowledge(); }
         kind_ = kind;
         if (kind == GarmentKind::SareeOutfit || kind == GarmentKind::SareeBlouse)
@@ -188,6 +219,392 @@ public:
         if (fabric >= 0 && kind != GarmentKind::SareeOutfit && kind != GarmentKind::SareeBlouse)
             FabricPresets::apply(FabricPresets::get(fabric_), avatarGarment_.sim);
         installGarment(kind, startFitting);
+        syncNewDocumentForKind(kind, fabric);
+    }
+public:
+
+    static std::string docKindForGarmentKind(GarmentKind k) {
+        switch (k) {
+            case GarmentKind::Jeans: return "jeans";
+            case GarmentKind::DenimShorts: return "shorts";
+            case GarmentKind::BoxerShorts: return "boxer_shorts";
+            case GarmentKind::Briefs: return "briefs";
+            case GarmentKind::BoxerBriefs: return "boxer_briefs";
+            case GarmentKind::Blouse: return "blouse";
+            case GarmentKind::SetInSleeveTee: return "setin_tee";
+            case GarmentKind::RevisedSkirt: return "revised_skirt";
+            case GarmentKind::CustomPattern: return "pattern";
+            default: return "";
+        }
+    }
+
+    static GarmentKind garmentKindForDocKind(const std::string& dk) {
+        if (dk == "jeans") return GarmentKind::Jeans;
+        if (dk == "shorts") return GarmentKind::DenimShorts;
+        if (dk == "boxer_shorts") return GarmentKind::BoxerShorts;
+        if (dk == "briefs") return GarmentKind::Briefs;
+        if (dk == "boxer_briefs") return GarmentKind::BoxerBriefs;
+        if (dk == "blouse") return GarmentKind::Blouse;
+        if (dk == "setin_tee") return GarmentKind::SetInSleeveTee;
+        if (dk == "revised_skirt") return GarmentKind::RevisedSkirt;
+        if (isDocumentDrivenKind(dk)) return GarmentKind::CustomPattern;
+        return GarmentKind::SetInSleeveTee;
+    }
+    // Documents built only from their document (no legacy GarmentKind of their own): editable patterns, multi-garment
+    // outfits, and the registered library styles that became document kinds in schema v4 (Phase 12). They all run as
+    // GarmentKind::CustomPattern ("document garment"); the registered GarmentKind::Skirt / FittedTee menu entries are
+    // unchanged.
+    static bool isDocumentDrivenKind(const std::string& dk) {
+        return dk == "pattern" || dk == "outfit" || dk == "aline_skirt" || dk == "fitted_tee";
+    }
+
+    bool hasActiveDocument() const { return !docKindForGarmentKind(kind_).empty() && !currentDoc_.documentId.empty(); }
+    bool isCustomPattern() const { return kind_ == GarmentKind::CustomPattern && currentDoc_.garmentKind == "pattern"; }
+    // Any document-driven garment (pattern, outfit, registered library style document).
+    bool isDocumentGarment() const { return kind_ == GarmentKind::CustomPattern && !currentDoc_.documentId.empty(); }
+    bool isOutfit() const { return kind_ == GarmentKind::CustomPattern && currentDoc_.garmentKind == "outfit"; }
+    // ---- multi-garment outfit documents (Phase 12) ----
+    const DocumentOutfitJob& documentOutfitJob() const { return docOutfitJob_; }
+    // Building, or finished but not yet installed (installed by advance() on the next frame).
+    bool documentOutfitPending() const {
+        const auto st = docOutfitJob_.state();
+        return st == DocumentOutfitJob::State::Building || st == DocumentOutfitJob::State::Ready;
+    }
+    void cancelDocumentOutfitBuild() { if (docOutfitJob_.busy()) { docOutfitJob_.requestCancel(); status_ = "Cancelling the outfit build"; } }
+    // The combined garment as last assembled (parts: per-instance vertex / triangle ranges, inner-stage fits, notes).
+    const outfit::Result& outfitResult() const { return outfitResult_; }
+    // Per-garment measurements of the last completed outfit fit (reporting only; no acceptance gate for outfits).
+    const std::vector<outfit::InstanceMetrics>& outfitMetrics() const { return outfitMetrics_; }
+    const std::vector<outfit::analysis::GarmentStretch>& outfitStretch() const { return outfitStretch_; }
+    const std::string& outfitPlanError() const { return outfitPlanError_; }
+    bool outfitBuildBusy() const { return docOutfitJob_.busy(); }
+    double lastDocumentOutfitBuildMs() const { return lastDocOutfitBuildMs_; }
+    // The same body context the engine CLI passes to design commands (landmarks + A-pose joints).
+    doc::DesignContext designContext() {
+        ensureAPoseJoints();
+        return doc::DesignContext{&character_.landmarks, &aPoseJoints_};
+    }
+    // ---- document lifecycle (phase 14) -------------------------------------------------------------------------
+    // Every action that replaces the open document (New outfit / pattern / project, Open, switching to a registered
+    // garment, the agent's document reload) goes through replaceDocument(). With unsaved changes it does NOT replace:
+    // it records a pending confirmation bound to the current document state and returns false with
+    // "UNSAVED_CHANGES: ..."; the front end then asks Save / Discard / Cancel and calls resolvePendingReplacement().
+    // A further replacement request while one is pending is refused ("CONFIRMATION_PENDING"); a decision taken after
+    // the document changed (edit, undo, save, replacement) is refused as stale and replaces nothing.
+    enum class ReplaceStatus { None, Replaced, Failed, NeedsConfirmation, ConfirmationPending, Cancelled, StaleConfirmation, SaveFailed, SavePathRequired };
+    doc::lifecycle::DocStamp documentStamp() const { return {docGeneration_, docEpoch_}; }
+    uint64_t documentGeneration() const { return docGeneration_; }
+    uint64_t documentEpoch() const { return docEpoch_; }
+    bool replacementPending() const { return guard_.hasPending(); }
+    const doc::lifecycle::ReplacementGuard::Pending* pendingReplacement() const { return guard_.pending(); }
+    bool pendingReplacementStale() const { return guard_.pendingStale(documentStamp()); }
+    ReplaceStatus lastReplaceStatus() const { return lastReplaceStatus_; }
+    // Unsaved changes worth protecting: an open document edited (or created) since it was last saved / opened.
+    bool hasUnsavedChanges() const { return docDirty_ && !currentDoc_.documentId.empty(); }
+    // Background outfit results discarded because the document had been replaced or changed construction since.
+    uint64_t staleJobResultsDiscarded() const { return staleJobResults_; }
+    uint64_t historyStepsReusingFit() const { return historyReuses_; }
+    uint64_t historyStepsRebuilding() const { return historyRebuilds_; }
+    // The build key of the document state the installed 3D garment was built from ("" = none / not document-built).
+    const std::string& installedBuildKey() const { return installedKey_; }
+    std::string currentBuildKey() const { return doc::lifecycle::buildKey(currentDoc_); }
+    // Test access (phase 14 lifecycle tests): hold a background build at a known point.
+    void setDocumentJobTestHook(DocumentOutfitJob::TestHook hook) { docOutfitJob_.setTestHook(std::move(hook)); }
+
+    bool replaceDocument(const std::string& action, const std::function<bool(std::string&)>& run, std::string& msg) {
+        using A = doc::lifecycle::ReplacementGuard::Admit;
+        switch (guard_.admit(action, documentStamp(), currentDoc_.revision, hasUnsavedChanges(), run)) {
+            case A::Proceed: {
+                const bool ok = run(msg);
+                lastReplaceStatus_ = ok ? ReplaceStatus::Replaced : ReplaceStatus::Failed;
+                return ok;
+            }
+            case A::NeedsConfirmation:
+                lastReplaceStatus_ = ReplaceStatus::NeedsConfirmation;
+                msg = "UNSAVED_CHANGES: '" + currentDoc_.name + "' (rev " + std::to_string(currentDoc_.revision) +
+                      ") has unsaved changes. Save, discard or cancel before: " + action;
+                return false;
+            case A::AlreadyPending:
+            default:
+                lastReplaceStatus_ = ReplaceStatus::ConfirmationPending;
+                msg = "CONFIRMATION_PENDING: answer the open 'Unsaved changes' question first (" +
+                      (guard_.pending() ? guard_.pending()->action : std::string()) + "); nothing was replaced";
+                return false;
+        }
+    }
+    // Answers the pending confirmation. Save writes the open document to `savePath` (default: its own path) and then
+    // replaces it; Discard replaces it without saving; Cancel keeps it. Returns true when the decision was carried out
+    // (for Save / Discard: the replacement ran and succeeded). A save that fails or has no path keeps the question open.
+    bool resolvePendingReplacement(doc::lifecycle::Choice choice, std::string& msg, const std::string& savePath = std::string()) {
+        using doc::lifecycle::Choice;
+        std::optional<doc::lifecycle::ReplacementGuard::Pending> p = guard_.take();
+        if (!p) { msg = "NO_PENDING_CONFIRMATION: there is no open 'Unsaved changes' question"; return false; }
+        if (choice == Choice::Cancel) {
+            lastReplaceStatus_ = ReplaceStatus::Cancelled;
+            msg = "Cancelled: " + p->action + ". The open document is unchanged";
+            status_ = msg;
+            return true;
+        }
+        if (p->stamp != documentStamp()) {
+            lastReplaceStatus_ = ReplaceStatus::StaleConfirmation;
+            msg = "STALE_CONFIRMATION: the document changed after the question was asked; nothing was replaced (" + p->action + ")";
+            status_ = msg;
+            return false;
+        }
+        std::string prefix = "Discarded unsaved changes. ";
+        if (choice == Choice::Save) {
+            const std::string path = !savePath.empty() ? savePath : docPath_;
+            if (path.empty()) {
+                guard_.restore(std::move(*p));
+                lastReplaceStatus_ = ReplaceStatus::SavePathRequired;
+                msg = "SAVE_PATH_REQUIRED: the document has never been saved; give a path to save it to";
+                return false;
+            }
+            std::string sm;
+            if (!saveProjectDocument(path, sm)) {
+                p->stamp = documentStamp();   // unchanged by a failed save; keep the question bound to this state
+                guard_.restore(std::move(*p));
+                lastReplaceStatus_ = ReplaceStatus::SaveFailed;
+                msg = "SAVE_FAILED: " + sm + ". Nothing was replaced";
+                status_ = msg;
+                return false;
+            }
+            prefix = sm + ". ";
+        }
+        std::string rm;
+        const bool ok = p->run(rm);
+        lastReplaceStatus_ = ok ? ReplaceStatus::Replaced : ReplaceStatus::Failed;
+        msg = prefix + rm;
+        status_ = msg;
+        return ok;
+    }
+
+    // Replaces the open document with a new outfit built from library entries (each {"style", optional "name",
+    // "fabric", "layer", "parameters"}), as document_create does in the engine CLI.
+    bool newOutfitDocument(const std::string& name, const nlohmann::json& garments, std::string& msg, bool build = true) {
+        return replaceDocument("New outfit '" + name + "'", [this, name, garments, build](std::string& m) {
+            return newOutfitDocumentNow(name, garments, m, build);
+        }, msg);
+    }
+    // Wraps the open single-garment document as the first garment of a new outfit (explicit; never automatic). Keeps
+    // the content (nothing is lost), so it is not guarded; it is a new document identity (generation).
+    bool wrapDocumentAsOutfit(std::string& msg) {
+        if (currentDoc_.documentId.empty() || currentDoc_.garmentKind == "outfit") { msg = "Open a single-garment document first"; return false; }
+        doc::GarmentDocument o;
+        const doc::ValidationResult r = doc::wrapSingleGarmentAsOutfit(currentDoc_, o, "user", "desktop");
+        if (!r.valid) { msg = r.errorCode + ": " + r.errorMessage; return false; }
+        installReplacementDocument(std::move(o), std::string(), true);
+        if (!rebuildFromDocument(true, msg)) return false;
+        msg = "Wrapped as outfit '" + currentDoc_.name + "' (" + currentDoc_.documentId + ")";
+        return true;
+    }
+    // The pattern was edited since the cloth was last built from it (the 3D garment shows the previous build).
+    bool patternBuildStale() const { return patternBuildStale_; }
+    // Per-fabric index ranges of a custom pattern, drawn with each fabric's VISUAL material (render only).
+    // texturePath: resolved fabric texture file (render-only; loaded on the GL thread by the viewport), empty = none.
+    struct PatternRenderGroup { std::vector<uint32_t> indices; FabricRenderMaterial material; std::string fabricId; std::string instanceId; std::string texturePath; };
+    const std::vector<PatternRenderGroup>& patternRenderGroups() const { return patternGroups_; }
+
+    // New editable pattern document from a template (sized from this avatar's landmarks). "blank" starts empty.
+    bool newPatternDocument(const std::string& templateName, const std::string& name, std::string& msg) {
+        return replaceDocument("New pattern (" + templateName + ")", [this, templateName, name](std::string& m) {
+            return newPatternDocumentNow(templateName, name, m);
+        }, msg);
+    }
+
+    // THE desktop path for pattern / sewing / fabric / scene edits: the same doc::applyDesignCommand the engine CLI and
+    // the agent tools call. Commits a new revision (undoable). rebuild = true re-builds and re-fits the cloth now;
+    // otherwise the 3D garment is marked stale until buildPatternNow().
+    bool applyDesignCommand(const nlohmann::json& command, std::string& msg, bool rebuild = false, bool dryRun = false) {
+        if (currentDoc_.documentId.empty()) { msg = "No open document"; return false; }
+        doc::GarmentDocument next = currentDoc_;
+        const doc::DesignContext ctx = designContext();
+        const doc::CommandResult r = doc::applyDesignCommand(next, command, dryRun, "user", "desktop", &ctx);
+        lastCommandIssues_ = r.issues;
+        if (!r.ok) { msg = r.errorCode + ": " + r.errorMessage; return false; }   // rejected: document, revision, dirty unchanged
+        if (dryRun) { msg = "Preview: " + r.summary; return true; }
+        const std::string keyBefore = currentBuildKey();
+        docUndoStack_.push_back(currentDoc_);
+        if (docUndoStack_.size() > 64) docUndoStack_.erase(docUndoStack_.begin());
+        docRedoStack_.clear();
+        currentDoc_ = std::move(next);
+        docDirty_ = true;
+        ++docEpoch_;
+        lastCreated_ = r.created;
+        // Classified by what changed, not by the op name: a command that leaves the build key unchanged (rename,
+        // visual fabric edit, scene, assigning a physically identical fabric, adding an unused fabric) is render-only.
+        const std::string key = currentBuildKey();
+        const bool renderOnly = key == keyBefore;
+        if (renderOnly) refreshPatternRenderGroups();
+        else outfitPlanError_.clear();   // a refused plan described the previous state
+        refreshBuildState(key);
+        msg = r.summary + " (rev " + std::to_string(currentDoc_.revision) + ")";
+        if (rebuild && patternBuildStale_) return buildPatternNow(msg);
+        return true;
+    }
+    bool buildPatternNow(std::string& msg) {
+        std::string m;
+        if (!rebuildFromDocument(true, m)) { msg = m; return false; }
+        refreshBuildState(currentBuildKey());
+        msg = "Built and fitting rev " + std::to_string(currentDoc_.revision) + " (" + currentDoc_.construction.fingerprintHex + ")";
+        return true;
+    }
+    const std::vector<clo3d::pat::Issue>& lastCommandIssues() const { return lastCommandIssues_; }
+    const nlohmann::json& lastCreated() const { return lastCreated_; }
+    const doc::GarmentDocument& garmentDocument() const { return currentDoc_; }
+    const doc::GarmentDocument& baselineDocument() const { return baselineDoc_; }
+    bool documentDirty() const { return docDirty_; }
+    const std::string& documentPath() const { return docPath_; }
+    bool canUndoDocument() const { return !docUndoStack_.empty(); }
+    bool canRedoDocument() const { return !docRedoStack_.empty(); }
+    bool hasPreviousFitReport() const { return hasPreviousFitReport_; }
+    const FitReport& previousFitReport() const { return previousFitReport_; }
+
+    std::vector<doc::ParameterDelta> documentDiffFromBaseline() const {
+        if (!hasActiveDocument() || baselineDoc_.documentId.empty()) return {};
+        return doc::diffParameters(baselineDoc_, currentDoc_);
+    }
+
+    bool newProjectDocument(const std::string& docKind, const std::string& customName, std::string& msg) {
+        if (!doc::isSupportedGarmentKind(docKind)) {
+            msg = "Unsupported document garmentKind: " + docKind;
+            return false;
+        }
+        return replaceDocument("New project (" + docKind + ")", [this, docKind, customName](std::string& m) {
+            doc::GarmentDocument next = doc::createDefault(docKind, customName, "user", "desktop");
+            next.simulation.quality = accurateCloth_ ? "accurate" : "interactive";
+            next.simulation.substeps = accurateCloth_ ? 8 : 4;
+            installReplacementDocument(std::move(next), std::string(), true);
+            std::string bm;
+            const bool built = rebuildFromDocument(true, bm);
+            baselineDoc_ = currentDoc_;
+            m = "Created new project '" + currentDoc_.name + "' (" + currentDoc_.documentId + ")" +
+                (built ? std::string() : "; the garment could not be built: " + bm);
+            return true;
+        }, msg);
+    }
+
+    bool applyDocumentParameter(const std::string& param, const nlohmann::json& value, std::string& msg,
+                                const std::string& actor = "user", const std::string& source = "desktop") {
+        if (!hasActiveDocument()) {
+            msg = "Current garment (" + std::string(garmentKindName(kind_)) + ") is not backed by a parametric GarmentDocument.";
+            return false;
+        }
+        doc::GarmentDocument next = currentDoc_;
+        doc::ParameterDelta delta{};
+        const doc::ValidationResult vr = doc::setParameter(next, param, value, false, actor, source, &delta);
+        if (!vr.valid) {
+            msg = vr.errorCode + ": " + vr.errorMessage;
+            return false;
+        }
+        // A parameter that cannot be built is rejected as a whole: document, history, dirty flag restored.
+        std::vector<doc::GarmentDocument> redoBefore = docRedoStack_;
+        const bool dirtyBefore = docDirty_;
+        const bool trimmed = docUndoStack_.size() >= 32;
+        doc::GarmentDocument trimmedFront = trimmed ? docUndoStack_.front() : doc::GarmentDocument{};
+        docUndoStack_.push_back(currentDoc_);
+        if (docUndoStack_.size() > 32) docUndoStack_.erase(docUndoStack_.begin());
+        docRedoStack_.clear();
+        currentDoc_ = std::move(next);
+        docDirty_ = true;
+        ++docEpoch_;
+        if (!rebuildFromDocument(true, msg)) {
+            currentDoc_ = std::move(docUndoStack_.back());
+            docUndoStack_.pop_back();
+            if (trimmed) docUndoStack_.insert(docUndoStack_.begin(), std::move(trimmedFront));
+            docRedoStack_ = std::move(redoBefore);
+            docDirty_ = dirtyBefore;
+            ++docEpoch_;
+            return false;
+        }
+        msg = "Updated " + param + " (rev " + std::to_string(currentDoc_.revision) + ")";
+        return true;
+    }
+
+    bool undoDocument(std::string& msg) {
+        if (docUndoStack_.empty()) {
+            msg = "Nothing to undo on GarmentDocument.";
+            return false;
+        }
+        docRedoStack_.push_back(currentDoc_);
+        currentDoc_ = std::move(docUndoStack_.back());
+        docUndoStack_.pop_back();
+        docDirty_ = true;
+        ++docEpoch_;
+        return afterHistoryStep("Reverted to document rev " + std::to_string(currentDoc_.revision), msg);
+    }
+
+    bool redoDocument(std::string& msg) {
+        if (docRedoStack_.empty()) {
+            msg = "Nothing to redo on GarmentDocument.";
+            return false;
+        }
+        docUndoStack_.push_back(currentDoc_);
+        currentDoc_ = std::move(docRedoStack_.back());
+        docRedoStack_.pop_back();
+        docDirty_ = true;
+        ++docEpoch_;
+        return afterHistoryStep("Reapplied document rev " + std::to_string(currentDoc_.revision), msg);
+    }
+
+    bool saveProjectDocument(const std::string& path, std::string& msg) {
+        if (!hasActiveDocument()) {
+            msg = "Current garment kind has no persistent GarmentDocument schema yet.";
+            return false;
+        }
+        if (path.empty()) {
+            msg = "Project save path is empty.";
+            return false;
+        }
+        const doc::ValidationResult sr = doc::saveToFile(path, currentDoc_);
+        if (!sr.valid) {
+            msg = sr.errorCode + ": " + sr.errorMessage;
+            return false;
+        }
+        // Saving is synchronous on the main thread: the snapshot written is exactly the open document, and only that
+        // state is marked saved (any later edit, undo or redo sets the dirty flag again).
+        docPath_ = path;
+        docDirty_ = false;
+        ++docEpoch_;
+        baselineDoc_ = currentDoc_;
+        refreshPatternRenderGroups();   // relative texture references resolve against the new folder
+        msg = "Saved document rev " + std::to_string(currentDoc_.revision) + " to " + path;
+        return true;
+    }
+
+    // Opens a document file in place of the open one (guarded). Atomic: the file is read and validated first; if that
+    // fails nothing changes. Once valid, the document, its path, history and dirty state are replaced together; if
+    // its garment then cannot be built, the document stays open (it is the file the user asked for) and the build
+    // problem is reported (the 3D garment is marked out of date).
+    bool openProjectDocument(const std::string& path, std::string& msg, bool startFitting = true) {
+        {   // an unreadable / invalid file is refused before anything is asked or replaced
+            doc::GarmentDocument probe;
+            const doc::ValidationResult lr = doc::loadFromFile(path, probe);
+            if (!lr.valid) {
+                lastReplaceStatus_ = ReplaceStatus::Failed;
+                msg = lr.errorCode + ": " + lr.errorMessage + " (nothing was replaced)";
+                return false;
+            }
+        }
+        // The file is read again when the replacement runs (after a possible question): if it became invalid in the
+        // meantime, that replacement fails and the open document stays.
+        return replaceDocument("Open " + path, [this, path, startFitting](std::string& m) {
+            return openProjectDocumentNow(path, m, startFitting);
+        }, msg);
+    }
+
+    void syncDocumentAppearance(bool customColor, const Vec3& color, float roughness, bool showDetails) {
+        if (!hasActiveDocument()) return;
+        auto& a = currentDoc_.appearance;
+        const bool changed = a.customColor != customColor || a.color.x != color.x || a.color.y != color.y ||
+                             a.color.z != color.z || a.roughness != roughness || a.showDetails != showDetails;
+        if (!changed) return;
+        a.customColor = customColor;
+        a.color = color;
+        a.roughness = roughness;
+        a.showDetails = showDetails;
+        docDirty_ = true;   // saved with the document (render-only: the fit is unaffected)
+        ++docEpoch_;
     }
 
     // Main thread: index ranges per outfit layer (drawn with their own materials), simulation setup, fitting.
@@ -213,6 +630,8 @@ public:
             }
         }
         if (kind == GarmentKind::SareeOutfit) syncAccessoryDesign();
+        patternGroups_.clear();
+        if (kind == GarmentKind::CustomPattern) refreshPatternRenderGroups();
         pattern_ = avatarGarment_.pattern;
         const auto t0 = std::chrono::steady_clock::now();
         garmentSim_.setupSewn(avatarGarment_.sewn, collider_, avatarGarment_.sim);
@@ -325,11 +744,27 @@ public:
         status_ = "Fitting: sewing seams around the avatar";
     }
 
-    void resetGarment() { selectGarment(kind_, true, fabricOverride_ ? static_cast<int>(fabric_) : -1); }
+    // Re-fit: a document-backed garment is rebuilt from its open document (edits kept, nothing replaced); other
+    // garments are rebuilt from their generator.
+    void resetGarment() {
+        if (hasActiveDocument()) {
+            std::string m;
+            if (!rebuildFromDocument(true, m)) status_ = m;
+            refreshBuildState(currentBuildKey());
+            return;
+        }
+        selectGarment(kind_, true, fabricOverride_ ? static_cast<int>(fabric_) : -1);
+    }
     void setFabricPreset(FabricPresetId id) {
         if (kind_ == GarmentKind::SareeOutfit || kind_ == GarmentKind::SareeBlouse) {
             outfit_.fabric = id;
             rebuildOutfit(kind_ == GarmentKind::SareeOutfit);
+            return;
+        }
+        if (hasActiveDocument()) {
+            std::string msg;
+            applyDocumentParameter("material.presetId", doc::fabricPresetIdToString(id), msg);
+            status_ = msg;
             return;
         }
         fabricOverride_ = id != defaultFabricFor(kind_);
@@ -460,7 +895,20 @@ public:
     // Cloth quality: 4 substeps (interactive, ~50 ms/frame for the tee) or 8 (accurate, ~110 ms/frame; validated
     // against every ZD_ECN motion in test_zdecn_motion_cloth).
     // Fitting always runs at 4 substeps (the validated fitting setup); the choice applies once fitting ends.
-    void setAccurateCloth(bool accurate) { accurateCloth_ = accurate; if (!garmentSim_.fitActive()) garmentSim_.setSubsteps(accurate ? 8 : 4); }
+    void setAccurateCloth(bool accurate) {
+        accurateCloth_ = accurate;
+        if (!garmentSim_.fitActive()) garmentSim_.setSubsteps(accurate ? 8 : 4);
+        if (hasActiveDocument()) {
+            const std::string q = accurate ? "accurate" : "interactive";
+            if (currentDoc_.simulation.quality != q || currentDoc_.simulation.substeps != (accurate ? 8 : 4)) {
+                currentDoc_.simulation.quality = q;
+                currentDoc_.simulation.substeps = accurate ? 8 : 4;
+                docDirty_ = true;   // a document setting (saved with it)
+                ++docEpoch_;
+                refreshBuildState(currentBuildKey());
+            }
+        }
+    }
     bool accurateCloth() const { return accurateCloth_; }
 
 private:
@@ -495,14 +943,450 @@ private:
             more = garmentSim_.advanceFit(1);
         lastStepMs_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
         if (!more) {
+            if (hasFitReport_) {
+                previousFitReport_ = fitReport_;
+                hasPreviousFitReport_ = true;
+            }
             fitReport_ = garmentSim_.finishFit();
             garmentSim_.setSubsteps(accurateCloth_ ? 8 : 4);
             hasFitReport_ = true;
+            if (isOutfit() && !outfitResult_.parts.empty()) {
+                outfit::Result view;   // the per-garment ranges with the combined garment
+                view.parts = outfitResult_.parts;
+                view.garment = avatarGarment_;
+                outfitMetrics_ = outfit::measure(view, garmentSim_, collider_);
+                const auto joints = motion_.evaluation().jointPositions;   // the outfit pose (held during the fit)
+                outfitStretch_ = outfit::analysis::stretchAnalysis(view, garmentSim_, &collider_, &joints);
+            }
             char buffer[256];
             std::snprintf(buffer, sizeof(buffer), "Fitted in %d steps (%.1f s): max seam gap %.1f mm, %zu/%zu particles inside body",
                           fitReport_.steps, fitReport_.milliseconds / 1000.0, fitReport_.maxSeamGap * 1000.0f,
                           fitReport_.penetration.penetrating, fitReport_.penetration.particles);
             status_ = buffer;
+        }
+    }
+
+    // ---- document lifecycle helpers (phase 14) ----
+    // Common start of every replacement: new document identity, pending questions obsolete, background work for the
+    // previous document stopped, results derived from it cleared.
+    void beginReplacement() {
+        ++docGeneration_;
+        ++docEpoch_;
+        guard_.reset();
+        if (outfitJob_.busy() || outfitJob_.state() != OutfitBuildJob::State::Idle) { outfitJob_.cancel(); outfitJob_.acknowledge(); }
+        if (docOutfitJob_.busy() || docOutfitJob_.state() != DocumentOutfitJob::State::Idle) { docOutfitJob_.cancel(); docOutfitJob_.acknowledge(); }
+        outfitResult_ = outfit::Result{};
+        outfitMetrics_.clear();
+        outfitStretch_.clear();
+        outfitPlanError_.clear();
+        installedKey_.clear();
+    }
+    void installReplacementDocument(doc::GarmentDocument next, const std::string& path, bool dirty) {
+        beginReplacement();
+        currentDoc_ = std::move(next);
+        docUndoStack_.clear();
+        docRedoStack_.clear();
+        docPath_ = path;
+        docDirty_ = dirty;
+        kind_ = garmentKindForDocKind(currentDoc_.garmentKind);
+        baselineDoc_ = currentDoc_;
+        patternBuildStale_ = true;
+    }
+    bool newOutfitDocumentNow(const std::string& name, const nlohmann::json& garments, std::string& msg, bool build) {
+        doc::GarmentDocument next;
+        const doc::DesignContext ctx = designContext();
+        const doc::CommandResult r = doc::createOutfitDocument(name, garments, next, &ctx, "user", "desktop");
+        if (!r.ok) { msg = r.errorCode + ": " + r.errorMessage; return false; }   // nothing replaced
+        next.simulation.quality = accurateCloth_ ? "accurate" : "interactive";
+        next.simulation.substeps = accurateCloth_ ? 8 : 4;
+        installReplacementDocument(std::move(next), std::string(), true);
+        if (currentDoc_.instances.empty() || !build) {
+            msg = "Created outfit '" + currentDoc_.name + "': add garments from the library, then Build & Fit";
+            refreshPatternRenderGroups();
+            return true;
+        }
+        std::string bm;
+        if (!rebuildFromDocument(true, bm)) {
+            msg = "Created outfit '" + currentDoc_.name + "'; the build was not started: " + bm;
+            return true;
+        }
+        baselineDoc_ = currentDoc_;
+        msg = bm;
+        return true;
+    }
+    bool newPatternDocumentNow(const std::string& templateName, const std::string& name, std::string& msg) {
+        doc::GarmentDocument next;
+        const doc::ValidationResult cr = doc::createPatternDocument(templateName, character_.landmarks, next, name, "user", "desktop");
+        if (!cr.valid) { msg = cr.errorCode + ": " + cr.errorMessage; return false; }   // nothing replaced
+        next.simulation.quality = accurateCloth_ ? "accurate" : "interactive";
+        next.simulation.substeps = accurateCloth_ ? 8 : 4;
+        installReplacementDocument(std::move(next), std::string(), true);
+        if (currentDoc_.pattern.pieces.empty()) {
+            msg = "Created empty pattern '" + currentDoc_.name + "': add pieces in the Pattern workspace, then Build & Fit";
+            return true;
+        }
+        std::string bm;
+        if (!rebuildFromDocument(true, bm)) {
+            msg = "Created pattern '" + currentDoc_.name + "'; the garment could not be built: " + bm;
+            return true;
+        }
+        baselineDoc_ = currentDoc_;
+        msg = "Created pattern '" + currentDoc_.name + "' (" + currentDoc_.documentId + ")";
+        return true;
+    }
+    bool openProjectDocumentNow(const std::string& path, std::string& msg, bool startFitting) {
+        doc::GarmentDocument loaded;
+        const doc::ValidationResult lr = doc::loadFromFile(path, loaded);
+        if (!lr.valid) { msg = lr.errorCode + ": " + lr.errorMessage; return false; }   // nothing replaced
+        installReplacementDocument(std::move(loaded), path, false);
+        std::string bm;
+        const bool built = rebuildFromDocument(startFitting, bm);
+        baselineDoc_ = currentDoc_;
+        msg = "Loaded '" + currentDoc_.name + "' (rev " + std::to_string(currentDoc_.revision) +
+              (currentDoc_.metadata.migratedFromSchemaVersion == 1 ? ", migrated from schema v1" : "") + ")" +
+              (built ? std::string() : "; the garment could not be built: " + bm);
+        if (!built) status_ = msg;
+        return true;
+    }
+    // A background build is under way (or finished, not yet installed) for exactly this document state.
+    bool jobBuildsKey(const std::string& key) const {
+        if (!documentOutfitPending()) return false;
+        const DocumentOutfitJob::Owner o = docOutfitJob_.owner();
+        return o.generation == docGeneration_ && o.buildKey == key;
+    }
+    // The 3D garment is out of date unless it was built from this state or a build for it is under way.
+    void refreshBuildState(const std::string& key) {
+        patternBuildStale_ = !((!installedKey_.empty() && installedKey_ == key) || jobBuildsKey(key));
+    }
+    // Undo / redo moved the document to another revision. If that revision builds the same garment as the one
+    // installed (or being built), nothing is rebuilt: only the render groups are refreshed (names, colours, textures).
+    // A build running for another state is stopped (its result could not be installed anyway). Otherwise the garment
+    // is rebuilt from the document, as for any construction change.
+    bool afterHistoryStep(const std::string& what, std::string& msg) {
+        const std::string key = currentBuildKey();
+        outfitPlanError_.clear();   // a refused plan described another state (a rebuild below re-plans)
+        const bool installedMatches = !installedKey_.empty() && installedKey_ == key;
+        if (installedMatches || jobBuildsKey(key)) {
+            if (installedMatches && docOutfitJob_.busy()) docOutfitJob_.requestCancel();
+            refreshPatternRenderGroups();
+            refreshBuildState(key);
+            ++historyReuses_;
+            msg = what + " (no rebuild: the 3D garment already matches)";
+            return true;
+        }
+        ++historyRebuilds_;
+        std::string bm;
+        if (!rebuildFromDocument(true, bm)) {
+            msg = what + "; the garment could not be rebuilt: " + bm;
+            status_ = msg;
+            return true;   // the history step itself happened
+        }
+        refreshBuildState(key);
+        msg = what;
+        return true;
+    }
+
+    void syncNewDocumentForKind(GarmentKind kind, int fabric) {
+        const std::string dk = docKindForGarmentKind(kind);
+        ++docGeneration_;   // a garment switch replaces the open document (selectGarment guards it)
+        ++docEpoch_;
+        guard_.reset();
+        outfitPlanError_.clear();
+        installedKey_.clear();
+        docUndoStack_.clear();
+        docRedoStack_.clear();
+        docPath_.clear();
+        docDirty_ = false;
+        hasPreviousFitReport_ = false;
+        if (dk.empty()) {
+            currentDoc_ = doc::GarmentDocument{};
+            baselineDoc_ = doc::GarmentDocument{};
+            return;
+        }
+        currentDoc_ = doc::createDefault(dk, garmentKindName(kind), "user", "desktop");
+        if (fabric >= 0) {
+            currentDoc_.material.presetId = doc::fabricPresetIdToString(static_cast<FabricPresetId>(fabric));
+            currentDoc_.material.presetOverride =
+                (static_cast<FabricPresetId>(fabric) != doc::defaultFabricPresetForKind(dk));
+        }
+        currentDoc_.simulation.quality = accurateCloth_ ? "accurate" : "interactive";
+        currentDoc_.simulation.substeps = accurateCloth_ ? 8 : 4;
+        const uint64_t fp = doc::computeSewnFingerprint(avatarGarment_.sewn);
+        currentDoc_.construction.fingerprint = fp;
+        currentDoc_.construction.fingerprintHex = doc::hex64(fp);
+        currentDoc_.construction.panelCount = avatarGarment_.pattern.panels.size();
+        currentDoc_.construction.seamCount = avatarGarment_.sewn.seamsBuilt;
+        currentDoc_.construction.vertexCount = avatarGarment_.sewn.flatMesh.vertices.size();
+        currentDoc_.construction.triangleCount = avatarGarment_.sewn.flatMesh.indices.size() / 3;
+        currentDoc_.construction.panelNames.clear();
+        for (const auto& p : avatarGarment_.pattern.panels) currentDoc_.construction.panelNames.push_back(p.name);
+        if (!currentDoc_.revisionHistory.empty()) {
+            currentDoc_.revisionHistory.back().fingerprintHex = currentDoc_.construction.fingerprintHex;
+        }
+        baselineDoc_ = currentDoc_;
+        installedKey_ = currentBuildKey();   // the garment just built is this default document's garment
+        patternBuildStale_ = false;
+    }
+
+    bool rebuildFromDocument(bool startFitting, std::string& msg) {
+        // Outfits plan first: a refused plan (e.g. NO_VISIBLE_GARMENTS) leaves the installed fit, its results and any
+        // build under way untouched (phase 14).
+        if (currentDoc_.garmentKind == "outfit") return rebuildOutfitDocument(startFitting, msg);
+        if (outfitJob_.busy() || outfitJob_.state() != OutfitBuildJob::State::Idle) {
+            outfitJob_.cancel();
+            outfitJob_.acknowledge();
+        }
+        if (docOutfitJob_.busy() || docOutfitJob_.state() != DocumentOutfitJob::State::Idle) {
+            docOutfitJob_.cancel();
+            docOutfitJob_.acknowledge();
+        }
+        outfitResult_ = outfit::Result{};
+        outfitMetrics_.clear();
+        outfitStretch_.clear();
+        const GarmentKind nextKind = garmentKindForDocKind(currentDoc_.garmentKind);
+        kind_ = nextKind;
+        doc::parseFabricPresetId(currentDoc_.material.presetId, fabric_);
+        fabricOverride_ = currentDoc_.material.presetOverride;
+        accurateCloth_ = (currentDoc_.simulation.quality == "accurate");
+        isSimulating_ = false;
+
+        if (currentDoc_.garmentKind == "pattern" && currentDoc_.pattern.pieces.empty()) {
+            msg = "NO_PIECES: the pattern has no pieces to build";
+            status_ = msg;
+            patternBuildStale_ = true;
+            return false;
+        }
+        const int pose = currentDoc_.garmentKind == "pattern"
+            ? (currentDoc_.pattern.fitPose == "a_pose" ? MotionController::kAPoseClip
+               : currentDoc_.pattern.fitPose == "trouser_fit" ? MotionController::kTrouserFitClip : -1)
+            : currentDoc_.garmentKind == "fitted_tee" ? fitPoseClipFor(GarmentKind::FittedTee)
+            : currentDoc_.garmentKind == "aline_skirt" ? fitPoseClipFor(GarmentKind::Skirt)
+            : fitPoseClipFor(kind_);
+        if (pose >= 0) motion_.holdClipPose(pose);
+        else motion_.resetToRestPose();
+        updateBody();
+        collider_.snapToCurrent();
+        if (hasFitReport_) {
+            previousFitReport_ = fitReport_;
+            hasPreviousFitReport_ = true;
+        }
+        fitReport_ = FitReport{};
+        hasFitReport_ = false;
+        status_.clear();
+
+        AvatarGarment built;
+        const doc::ValidationResult br = doc::buildGarment(
+            currentDoc_, character_.landmarks, motion_.evaluation().jointPositions, built);
+        if (!br.valid) {
+            msg = br.errorCode + ": " + br.errorMessage;
+            status_ = msg;
+            return false;
+        }
+        avatarGarment_ = std::move(built);
+        installGarment(kind_, startFitting);
+        installedKey_ = currentBuildKey();
+        if (kind_ == GarmentKind::CustomPattern) patternBuildStale_ = false;
+        return true;
+    }
+
+    // Groups the built garment's triangles by the fabric of their piece (vertexPanel -> piece order) and gives each
+    // group that fabric's visual material. Render only: physical materials were set by doc::buildGarment.
+    void refreshPatternRenderGroups() {
+        patternGroups_.clear();
+        if (kind_ != GarmentKind::CustomPattern) return;
+        if (currentDoc_.garmentKind == "outfit") { refreshOutfitRenderGroups(); return; }
+        if (currentDoc_.garmentKind != "pattern") {
+            // Registered style document (no fabric library): one group with the document's own appearance (colour,
+            // roughness) over the generator's mesh and its material preset's render look.
+            const auto& I = avatarGarment_.sewn.flatMesh.indices;
+            if (I.empty()) return;
+            PatternRenderGroup g;
+            g.indices = I;
+            if (!currentDoc_.fabrics.empty()) {
+                setGroupMaterial(g, &currentDoc_.fabrics.front());
+            } else {
+                FabricPresetId pid = FabricPresetId::CottonJersey;
+                doc::parseFabricPresetId(currentDoc_.material.presetId, pid);
+                g.material = FabricPresets::renderMaterial(FabricPresets::get(pid), currentDoc_.appearance.color, currentDoc_.appearance.roughness);
+            }
+            patternGroups_.push_back(std::move(g));
+            return;
+        }
+        const auto& I = avatarGarment_.sewn.flatMesh.indices;
+        const auto& vp = avatarGarment_.sewn.vertexPanel;
+        const auto& pieces = currentDoc_.pattern.pieces;
+        auto fabricOf = [&](size_t piece) -> const doc::FabricEntry* {
+            const std::string id = piece < pieces.size() && !pieces[piece].fabricId.empty() ? pieces[piece].fabricId
+                                 : (currentDoc_.fabrics.empty() ? std::string() : currentDoc_.fabrics.front().id);
+            for (const auto& f : currentDoc_.fabrics) if (f.id == id) return &f;
+            return nullptr;
+        };
+        for (size_t t = 0; t + 2 < I.size(); t += 3) {
+            const size_t piece = I[t] < vp.size() ? vp[I[t]] : 0;
+            const doc::FabricEntry* f = fabricOf(piece);
+            const std::string id = f ? f->id : std::string();
+            auto it = std::find_if(patternGroups_.begin(), patternGroups_.end(), [&](const PatternRenderGroup& g) { return g.fabricId == id; });
+            if (it == patternGroups_.end()) {
+                PatternRenderGroup g;
+                setGroupMaterial(g, f);
+                patternGroups_.push_back(std::move(g));
+                it = patternGroups_.end() - 1;
+            }
+            it->indices.insert(it->indices.end(), {I[t], I[t + 1], I[t + 2]});
+        }
+    }
+
+    // Render material of a fabric (visual only: colour, roughness, sheen, optional texture reference). Physical
+    // materials come from doc::buildGarment and are never touched here.
+    void setGroupMaterial(PatternRenderGroup& g, const doc::FabricEntry* f) {
+        g.fabricId = f ? f->id : std::string();
+        FabricPresetId pid = FabricPresetId::CottonJersey;
+        if (f) doc::parseFabricPresetId(f->physical.presetId, pid);
+        g.material = FabricPresets::renderMaterial(FabricPresets::get(pid), f ? f->visual.color : Vec3(0.6f), f ? f->visual.roughness : 0.85f);
+        if (f) g.material.sheen = f->visual.sheen;
+        g.texturePath.clear();
+        if (f && !f->visual.textureAsset.empty()) {
+            const std::filesystem::path dir = docPath_.empty() ? std::filesystem::path() : std::filesystem::path(docPath_).parent_path();
+            g.texturePath = texture::resolveReference(f->visual.textureAsset, dir).generic_string();
+            g.material.textureScaleM = f->visual.textureScaleM;
+            g.material.textureRotationRad = glm::radians(f->visual.textureRotationDeg);
+        }
+    }
+
+    // Outfit: one group per (garment, fabric). Pattern garments map their pieces to fabrics (the piece's own fabric,
+    // else the garment's); registered styles use the garment's fabric. Hidden garments are not in the build.
+    void refreshOutfitRenderGroups() {
+        const auto& I = avatarGarment_.sewn.flatMesh.indices;
+        const auto& vp = avatarGarment_.sewn.vertexPanel;
+        if (I.empty() || outfitResult_.parts.empty()) return;
+        auto fabricById = [&](const std::string& id) -> const doc::FabricEntry* {
+            for (const auto& f : currentDoc_.fabrics) if (f.id == id) return &f;
+            return nullptr;
+        };
+        for (const auto& part : outfitResult_.parts) {
+            const doc::GarmentInstance* inst = doc::findInstance(currentDoc_, part.instanceId);
+            size_t panelBase = SIZE_MAX;
+            for (size_t v = part.vertexBegin; v < part.vertexEnd && v < vp.size(); ++v) panelBase = std::min<size_t>(panelBase, vp[v]);
+            const size_t firstGroup = patternGroups_.size();
+            for (size_t t = part.triangleBegin; t < part.triangleEnd && 3 * t + 2 < I.size(); ++t) {
+                std::string fid = inst ? inst->fabricId : std::string();
+                if (inst && inst->garment.garmentKind == "pattern" && I[3 * t] < vp.size() && panelBase != SIZE_MAX) {
+                    const size_t piece = vp[I[3 * t]] - panelBase;
+                    const auto& pieces = inst->garment.pattern.pieces;
+                    if (piece < pieces.size() && !pieces[piece].fabricId.empty()) fid = pieces[piece].fabricId;
+                }
+                auto it = std::find_if(patternGroups_.begin() + static_cast<std::ptrdiff_t>(firstGroup), patternGroups_.end(),
+                                       [&](const PatternRenderGroup& g) { return g.fabricId == fid; });
+                if (it == patternGroups_.end()) {
+                    PatternRenderGroup g;
+                    setGroupMaterial(g, fabricById(fid));
+                    g.instanceId = part.instanceId;
+                    patternGroups_.push_back(std::move(g));
+                    it = patternGroups_.end() - 1;
+                }
+                it->indices.insert(it->indices.end(), {I[3 * t], I[3 * t + 1], I[3 * t + 2]});
+            }
+        }
+    }
+
+    void ensureAPoseJoints() {
+        if (haveAPoseJoints_) return;
+        MotionController aPose;
+        aPose.initialize(character_.renderMesh, character_.rig);
+        aPose.holdClipPose(MotionController::kAPoseClip);
+        aPoseJoints_ = aPose.evaluation().jointPositions;
+        haveAPoseJoints_ = true;
+    }
+
+    // Outfit document: plan on the main thread (each garment built from its own document, placement applied; ~0.2 s),
+    // then the layered assembly (inner garments fitted alone) on DocumentOutfitJob; pollDocumentOutfitJob installs the
+    // combined garment and starts the final fit.
+    bool rebuildOutfitDocument(bool startFitting, std::string& msg) {
+        ensureAPoseJoints();
+        outfit::Plan plan = outfit::plan(currentDoc_, character_.landmarks, aPoseJoints_, &character_);
+        if (!plan.ok) {
+            msg = plan.errorCode + ": " + plan.errorMessage;
+            status_ = msg;
+            outfitPlanError_ = msg;
+            patternBuildStale_ = true;
+            return false;
+        }
+        // The plan is valid: from here on this build replaces whatever was built or being built.
+        if (outfitJob_.busy() || outfitJob_.state() != OutfitBuildJob::State::Idle) { outfitJob_.cancel(); outfitJob_.acknowledge(); }
+        if (docOutfitJob_.busy() || docOutfitJob_.state() != DocumentOutfitJob::State::Idle) { docOutfitJob_.cancel(); docOutfitJob_.acknowledge(); }
+        outfitResult_ = outfit::Result{};
+        outfitMetrics_.clear();
+        outfitStretch_.clear();
+        kind_ = GarmentKind::CustomPattern;
+        doc::parseFabricPresetId(currentDoc_.material.presetId, fabric_);
+        fabricOverride_ = currentDoc_.material.presetOverride;
+        accurateCloth_ = (currentDoc_.simulation.quality == "accurate");
+        isSimulating_ = false;
+        status_.clear();
+        outfitPlanError_.clear();
+        outfit::recordConstruction(currentDoc_, plan);
+        if (plan.pose.composite) {
+            // Composite outfit pose (e.g. a_pose+trouser_fit): one baked clip per distinct pose, reused across rebuilds.
+            auto it = compositePoseClips_.find(plan.pose.name);
+            if (it == compositePoseClips_.end())
+                it = compositePoseClips_.emplace(plan.pose.name, motion_.addClip(outfit::compositePoseClip(plan.pose, character_.rig.restJoints))).first;
+            motion_.holdClipPose(it->second);
+        } else if (plan.fitPoseClip >= 0) motion_.holdClipPose(plan.fitPoseClip);
+        else motion_.resetToRestPose();
+        updateBody();
+        collider_.snapToCurrent();
+        if (hasFitReport_) { previousFitReport_ = fitReport_; hasPreviousFitReport_ = true; }
+        fitReport_ = FitReport{};
+        hasFitReport_ = false;
+        const size_t n = plan.parts.size();
+        docOutfitJob_.start(std::move(plan), collider_, DocumentOutfitJob::Owner{docGeneration_, currentBuildKey(), currentDoc_.revision});
+        docOutfitStartFit_ = startFitting;
+        msg = "Building outfit rev " + std::to_string(currentDoc_.revision) + " (" + std::to_string(n) + " garment" + (n == 1 ? "" : "s") +
+              ") in the background";
+        status_ = msg;
+        return true;
+    }
+
+    void pollDocumentOutfitJob() {
+        using S = DocumentOutfitJob::State;
+        const S st = docOutfitJob_.state();
+        if (st != S::Ready && st != S::Failed && st != S::Cancelled) return;
+        // Ownership (phase 14): a result is installed only into the document state it was built for (same document
+        // generation and build key). A rename during the build keeps the key; a replacement or a construction edit
+        // makes the result stale: it is discarded and the 3D garment stays marked out of date.
+        const DocumentOutfitJob::Owner owner = docOutfitJob_.owner();
+        const std::string key = currentBuildKey();
+        const bool current = owner.generation == docGeneration_ && owner.buildKey == key;
+        if (!current) {
+            const std::string err = st == S::Ready ? std::string() : docOutfitJob_.acknowledge();
+            if (st == S::Ready) { outfit::Result discard; docOutfitJob_.take(discard); }
+            ++staleJobResults_;
+            status_ = "Discarded a background outfit build for rev " + std::to_string(owner.revision) +
+                      ": the document changed since it started" + (st == S::Cancelled ? " (stopped)" : "");
+            refreshBuildState(key);
+            return;
+        }
+        if (st == S::Ready) {
+            outfit::Result r;
+            if (!docOutfitJob_.take(r)) return;
+            lastDocOutfitBuildMs_ = docOutfitJob_.buildMilliseconds();
+            avatarGarment_ = r.garment;
+            for (auto& part : r.parts) part.garment = AvatarGarment{};   // the combined garment holds the geometry
+            r.garment = AvatarGarment{};
+            outfitResult_ = std::move(r);
+            outfitMetrics_.clear();
+            outfitStretch_.clear();
+            installGarment(GarmentKind::CustomPattern, docOutfitStartFit_);
+            installedKey_ = owner.buildKey;
+            refreshBuildState(key);
+            char buf[200];
+            std::snprintf(buf, sizeof buf, "Outfit assembled in %.1f s (%zu garments, %zu particles); final fit",
+                          lastDocOutfitBuildMs_ / 1000.0, outfitResult_.parts.size(), avatarGarment_.sewn.flatMesh.vertices.size());
+            status_ = buf;
+        } else if (st == S::Failed || st == S::Cancelled) {
+            const std::string err = docOutfitJob_.acknowledge();
+            status_ = st == S::Cancelled ? "Outfit build cancelled" : "Outfit: " + err;
+            refreshBuildState(key);   // the installed garment (if built from this state) is still current
         }
     }
 
@@ -542,7 +1426,37 @@ private:
     GarmentMesh clothView_;
     GPUXPBDClothSolver gpuSolver_;
     FitReport fitReport_;
+    FitReport previousFitReport_;
     bool hasFitReport_ = false;
+    bool hasPreviousFitReport_ = false;
+    doc::GarmentDocument currentDoc_;
+    doc::GarmentDocument baselineDoc_;
+    std::vector<doc::GarmentDocument> docUndoStack_;
+    std::vector<PatternRenderGroup> patternGroups_;
+    DocumentOutfitJob docOutfitJob_;
+    bool docOutfitStartFit_ = true;
+    outfit::Result outfitResult_;
+    std::vector<outfit::InstanceMetrics> outfitMetrics_;
+    std::vector<outfit::analysis::GarmentStretch> outfitStretch_;   // per-garment stretch distribution and hotspots (phase 13)
+    std::string outfitPlanError_;                                  // last refused outfit plan (typed code: reason)
+    std::map<std::string, int> compositePoseClips_;                // composite outfit pose name -> baked clip
+    double lastDocOutfitBuildMs_ = 0.0;
+    std::array<Vec3, kSmplJointCount> aPoseJoints_{};
+    bool haveAPoseJoints_ = false;
+    bool patternBuildStale_ = false;
+    std::vector<clo3d::pat::Issue> lastCommandIssues_;
+    nlohmann::json lastCreated_ = nlohmann::json::object();
+    std::vector<doc::GarmentDocument> docRedoStack_;
+    std::string docPath_;
+    bool docDirty_ = false;
+    // ---- document lifecycle (phase 14; OUTFIT_DOCUMENT_ARCHITECTURE.md section I) ----
+    uint64_t docGeneration_ = 0;                 // +1 on every replacement (New, Open, wrap, garment switch)
+    uint64_t docEpoch_ = 0;                      // +1 on every edit, undo, redo, save and replacement
+    doc::lifecycle::ReplacementGuard guard_;     // the pending "unsaved changes" confirmation, if any
+    ReplaceStatus lastReplaceStatus_ = ReplaceStatus::None;
+    std::string installedKey_;                   // build key of the document state the installed cloth was built from
+    uint64_t staleJobResults_ = 0;               // background results discarded because their owner was out of date
+    uint64_t historyReuses_ = 0, historyRebuilds_ = 0;   // undo / redo steps that kept / rebuilt the installed fit
     ClothFrameMetrics lastFrame_;
     ClothFrameMetrics lastMeasured_;
     uint64_t frameCounter_ = 0;

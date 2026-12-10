@@ -44,6 +44,7 @@ const float FIXED_POINT_SCALE = 10000000.0;
 // Modes 0 and 1 keep r_j = 1 exactly (legacy behaviour, unchanged).
 layout(std430, binding = 14) buffer ValenceBuffer { uint valence[]; };
 uniform uint uWeightingMode;
+uniform float uLambdaScale;
 float relaxFactor(uint vs[4], float ws[4], int n) {
     if (uWeightingMode != 2u) return 1.0;
     float mx = 1.0;
@@ -82,10 +83,15 @@ void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= uBendingConstraintCount) return;
 
+    float currentLambda = bendingLambdas[i] * uLambdaScale;
+
     BendingConstraint c = bendingConstraints[i];
     float w[4] = float[4](invMass[c.p1], invMass[c.p2], invMass[c.p3], invMass[c.p4]);
     float wSum = w[0] + w[1] + w[2] + w[3];
-    if (wSum <= 0.0) return;
+    if (wSum <= 0.0) {
+        if (uLambdaScale != 1.0) bendingLambdas[i] = currentLambda;
+        return;
+    }
 
     vec3 p1 = positions[c.p1].xyz;
     vec3 p2 = positions[c.p2].xyz;
@@ -129,12 +135,17 @@ void main() {
         gradNormSq += w[pi] * gSq;
     }
 
-    if (sumGradSq <= 1e-4) return;
+    if (sumGradSq <= 1e-4) {
+        if (uLambdaScale != 1.0) bendingLambdas[i] = currentLambda;
+        return;
+    }
 
     float alphaTilde = c.compliance / (uSubstepDt * uSubstepDt);
-    float currentLambda = bendingLambdas[i];
     float deltaLambda = (-C - alphaTilde * currentLambda) / (gradNormSq + alphaTilde);
-    if (isnan(deltaLambda) || isinf(deltaLambda)) return;
+    if (isnan(deltaLambda) || isinf(deltaLambda)) {
+        if (uLambdaScale != 1.0) bendingLambdas[i] = currentLambda;
+        return;
+    }
 
     uint vsB[4] = uint[4](c.p1, c.p2, c.p3, c.p4);
     float r = relaxFactor(vsB, w, 4);

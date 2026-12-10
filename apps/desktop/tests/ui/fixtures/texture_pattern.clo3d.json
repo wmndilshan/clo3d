@@ -1,0 +1,443 @@
+{
+  "appearance": {
+    "color": [
+      0.1599999964237213,
+      0.30000001192092896,
+      0.6200000047683716
+    ],
+    "customColor": false,
+    "renderOnly": true,
+    "roughness": 0.8500000238418579,
+    "showDetails": true
+  },
+  "avatar": {
+    "assetRelativePath": "avatars/smpl",
+    "avatarId": "smpl_neutral",
+    "fitPose": "rest_pose",
+    "requirePoseCorrectives": true
+  },
+  "construction": {
+    "authoritativeSource": "editable_pattern",
+    "fingerprint": "f0c9467ffb975108",
+    "panelCount": 2,
+    "panelNames": [
+      "Front",
+      "Back"
+    ],
+    "patternExtensionNote": "Editable pattern pieces, seams and placements (PatternModel.h) + SewnGarmentBuilder",
+    "seamCount": 2,
+    "triangleCount": 2734,
+    "vertexCount": 1490
+  },
+  "documentId": "gdoc_c4a3228296419af2_55522180",
+  "fabrics": [
+    {
+      "category": "knit",
+      "id": "fabric_1",
+      "name": "Cotton jersey",
+      "physical": {
+        "calibrated": false,
+        "estimatedProperties": {
+          "bending_Nm": 3.999999989900971e-06,
+          "density_kg_m2": 0.1599999964237213,
+          "friction": 0.30000001192092896,
+          "stretch_N_m": 1500.0
+        },
+        "presetDisplayName": "Cotton jersey (estimated)",
+        "presetId": "cotton_jersey",
+        "provenanceNote": "Estimated simulation preset - NOT laboratory calibrated",
+        "provenanceStatus": "ESTIMATED",
+        "verifiedDatasetPath": ""
+      },
+      "visual": {
+        "color": [
+          0.1599999964237213,
+          0.30000001192092896,
+          0.6200000047683716
+        ],
+        "renderOnly": true,
+        "roughness": 0.8500000238418579,
+        "sheen": 0.3499999940395355,
+        "textureAsset": "",
+        "textureRotationDeg": 0.0,
+        "textureScaleM": 0.10000000149011612
+      }
+    },
+    {
+      "category": "woven",
+      "id": "striped",
+      "name": "Striped cotton",
+      "physical": {
+        "calibrated": false,
+        "estimatedProperties": {
+          "bending_Nm": 3.999999989900971e-06,
+          "density_kg_m2": 0.1599999964237213,
+          "friction": 0.30000001192092896,
+          "stretch_N_m": 1500.0
+        },
+        "presetDisplayName": "Cotton jersey (estimated)",
+        "presetId": "cotton_jersey",
+        "provenanceNote": "Estimated simulation preset - NOT laboratory calibrated",
+        "provenanceStatus": "ESTIMATED",
+        "verifiedDatasetPath": ""
+      },
+      "visual": {
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "renderOnly": true,
+        "roughness": 0.8500000238418579,
+        "sheen": 0.3499999940395355,
+        "textureAsset": "stripe.png",
+        "textureRotationDeg": 0.0,
+        "textureScaleM": 0.10000000149011612
+      }
+    }
+  ],
+  "garmentKind": "pattern",
+  "material": {
+    "calibrated": false,
+    "estimatedProperties": {
+      "bending_Nm": 3.999999989900971e-06,
+      "density_kg_m2": 0.1599999964237213,
+      "friction": 0.30000001192092896,
+      "stretch_N_m": 1500.0
+    },
+    "presetDisplayName": "Cotton jersey (estimated)",
+    "presetId": "cotton_jersey",
+    "presetOverride": false,
+    "provenanceNote": "Estimated simulation preset - NOT laboratory calibrated",
+    "provenanceStatus": "ESTIMATED",
+    "verifiedDatasetPath": "",
+    "verifiedDatasetSha256": ""
+  },
+  "metadata": {
+    "createdAtIso": "2026-12-06T08:21:33Z",
+    "designer": "CLO3D Atelier User",
+    "migratedFromSchemaVersion": 0,
+    "notes": "",
+    "updatedAtIso": "2026-12-06T08:22:02Z"
+  },
+  "name": "Textured skirt (fixture)",
+  "pattern": {
+    "fitPose": "bind",
+    "nextId": 21,
+    "pieces": [
+      {
+        "edges": [
+          {
+            "band": false,
+            "curved": false,
+            "id": 6,
+            "name": "Side L",
+            "notches": [],
+            "seamAllowanceMm": 10.0
+          },
+          {
+            "band": false,
+            "curved": false,
+            "id": 7,
+            "name": "Hem",
+            "notches": [],
+            "seamAllowanceMm": 10.0
+          },
+          {
+            "band": false,
+            "curved": false,
+            "id": 8,
+            "name": "Side R",
+            "notches": [],
+            "seamAllowanceMm": 10.0
+          },
+          {
+            "band": true,
+            "curved": false,
+            "id": 9,
+            "name": "Waist",
+            "notches": [],
+            "seamAllowanceMm": 10.0
+          }
+        ],
+        "fabricId": "striped",
+        "grainline": [
+          [
+            0.0,
+            -0.5
+          ],
+          [
+            0.0,
+            -0.05000000074505806
+          ]
+        ],
+        "id": 1,
+        "lines": [],
+        "name": "Front",
+        "placement": {
+          "angleDeg": 0.0,
+          "autoCenter": true,
+          "back": false,
+          "centerX": 0.0,
+          "centerZ": 0.0,
+          "curvature": 0.0,
+          "curveLimitX": 1.0,
+          "flare": 0.23043036460876465,
+          "mode": "cone",
+          "radius": 0.15323586761951447,
+          "yOffset": 0.0,
+          "yReference": "waist",
+          "zCenter": 0.11999999731779099
+        },
+        "vertices": [
+          {
+            "id": 2,
+            "p": [
+              -0.24070234596729279,
+              0.0
+            ]
+          },
+          {
+            "id": 3,
+            "p": [
+              -0.4397798776626587,
+              -0.550000011920929
+            ]
+          },
+          {
+            "id": 4,
+            "p": [
+              0.4397798776626587,
+              -0.550000011920929
+            ]
+          },
+          {
+            "id": 5,
+            "p": [
+              0.24070234596729279,
+              0.0
+            ]
+          }
+        ]
+      },
+      {
+        "edges": [
+          {
+            "band": false,
+            "curved": false,
+            "id": 15,
+            "name": "Side L",
+            "notches": [],
+            "seamAllowanceMm": 10.0
+          },
+          {
+            "band": false,
+            "curved": false,
+            "id": 16,
+            "name": "Hem",
+            "notches": [],
+            "seamAllowanceMm": 10.0
+          },
+          {
+            "band": false,
+            "curved": false,
+            "id": 17,
+            "name": "Side R",
+            "notches": [],
+            "seamAllowanceMm": 10.0
+          },
+          {
+            "band": true,
+            "curved": false,
+            "id": 18,
+            "name": "Waist",
+            "notches": [],
+            "seamAllowanceMm": 10.0
+          }
+        ],
+        "fabricId": "striped",
+        "grainline": [
+          [
+            0.0,
+            -0.5
+          ],
+          [
+            0.0,
+            -0.05000000074505806
+          ]
+        ],
+        "id": 10,
+        "lines": [],
+        "name": "Back",
+        "placement": {
+          "angleDeg": 180.0,
+          "autoCenter": true,
+          "back": false,
+          "centerX": 0.0,
+          "centerZ": 0.0,
+          "curvature": 0.0,
+          "curveLimitX": 1.0,
+          "flare": 0.23043036460876465,
+          "mode": "cone",
+          "radius": 0.15323586761951447,
+          "yOffset": 0.0,
+          "yReference": "waist",
+          "zCenter": 0.11999999731779099
+        },
+        "vertices": [
+          {
+            "id": 11,
+            "p": [
+              -0.24070234596729279,
+              0.0
+            ]
+          },
+          {
+            "id": 12,
+            "p": [
+              -0.4397798776626587,
+              -0.550000011920929
+            ]
+          },
+          {
+            "id": 13,
+            "p": [
+              0.4397798776626587,
+              -0.550000011920929
+            ]
+          },
+          {
+            "id": 14,
+            "p": [
+              0.24070234596729279,
+              0.0
+            ]
+          }
+        ]
+      }
+    ],
+    "seams": [
+      {
+        "a": {
+          "edge": 8,
+          "piece": 1
+        },
+        "b": {
+          "edge": 15,
+          "piece": 10
+        },
+        "id": 19
+      },
+      {
+        "a": {
+          "edge": 6,
+          "piece": 1
+        },
+        "b": {
+          "edge": 17,
+          "piece": 10
+        },
+        "id": 20
+      }
+    ]
+  },
+  "revision": 4,
+  "revisionHistory": [
+    {
+      "actor": "user",
+      "changes": [],
+      "fingerprint": "f0c9467ffb975108",
+      "revision": 1,
+      "source": "engine_cli",
+      "summary": "Created pattern document from template aline_skirt (2 pieces, 2 seams, waist band)",
+      "timestampIso": "2026-12-06T08:21:33Z"
+    },
+    {
+      "actor": "user",
+      "changes": [
+        {
+          "after": {
+            "color": [
+              1,
+              1,
+              1
+            ],
+            "id": "striped",
+            "name": "Striped cotton",
+            "op": "create_fabric",
+            "physicalPreset": "cotton_jersey"
+          },
+          "before": null,
+          "param": "command.create_fabric"
+        }
+      ],
+      "fingerprint": "f0c9467ffb975108",
+      "revision": 2,
+      "source": "engine_cli",
+      "summary": "Created fabric 'Striped cotton' (striped; physical: ESTIMATED preset cotton_jersey)",
+      "timestampIso": "2026-12-06T08:22:02Z"
+    },
+    {
+      "actor": "user",
+      "changes": [
+        {
+          "after": {
+            "fabric": "striped",
+            "op": "assign_fabric"
+          },
+          "before": null,
+          "param": "command.assign_fabric"
+        }
+      ],
+      "fingerprint": "f0c9467ffb975108",
+      "revision": 3,
+      "source": "engine_cli",
+      "summary": "Assigned fabric 'Striped cotton' to all 2 pieces",
+      "timestampIso": "2026-12-06T08:22:02Z"
+    },
+    {
+      "actor": "user",
+      "changes": [
+        {
+          "after": {
+            "fabric": "striped",
+            "op": "update_fabric_visual",
+            "textureAsset": "stripe.png",
+            "textureRotationDeg": 0,
+            "textureScaleM": 0.1
+          },
+          "before": null,
+          "param": "command.update_fabric_visual"
+        }
+      ],
+      "fingerprint": "f0c9467ffb975108",
+      "revision": 4,
+      "source": "engine_cli",
+      "summary": "Changed the appearance of fabric 'Striped cotton' (render-only)",
+      "timestampIso": "2026-12-06T08:22:02Z"
+    }
+  ],
+  "scene": {
+    "background": [
+      0.1599999964237213,
+      0.17000000178813934,
+      0.1899999976158142
+    ],
+    "camera": "front",
+    "height": 720,
+    "lightIntensity": 1.0,
+    "renderOnly": true,
+    "showAvatar": true,
+    "width": 1280
+  },
+  "schema": "clo3d.garment_document",
+  "schemaVersion": 4,
+  "simulation": {
+    "collisionOffsetM": 0.00800000037997961,
+    "iterations": 6,
+    "meshSpacingM": 0.02500000037252903,
+    "quality": "accurate",
+    "substeps": 8
+  },
+  "style": {}
+}

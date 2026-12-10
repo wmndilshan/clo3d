@@ -50,6 +50,11 @@ struct FabricRenderMaterial {
     float thicknessVisualMm = 0.8f;
     bool enableTwoSided = true;
     bool skinShading = false;
+    // Optional fabric texture (render-only; Phase 12): GL texture name (0 = none), repeat size in metres of pattern
+    // space (cloth UVs are in metres) and rotation. The texture colour is multiplied by baseColor.
+    unsigned int textureId = 0;
+    float textureScaleM = 0.10f;
+    float textureRotationRad = 0.0f;
 
     static FabricRenderMaterial getPreset(FabricVisualPreset p) {
         FabricRenderMaterial mat;

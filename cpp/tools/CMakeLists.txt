@@ -12,6 +12,7 @@ target_link_libraries(clo3d_engine_cli PRIVATE
     clo3d_core
     clo3d_commands
     clo3d_export
+    clo3d_fitting
     glm::glm
     nlohmann_json::nlohmann_json
 )

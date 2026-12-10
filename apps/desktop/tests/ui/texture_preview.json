@@ -1,0 +1,112 @@
+{
+  "name": "2D fabric texture preview on the pattern canvas (phase 14 verification of the phase 13 feature)",
+  "clean": ["ui_fixtures/texture_pattern_saved.clo3d.json"],
+  "steps": [
+    {"log": "launched with --project ui_fixtures/texture_pattern.clo3d.json: an A-line skirt pattern, both pieces on fabric 'striped' (texture stripe.png, repeat 0.1 m)"},
+    {"wait_frames": 5},
+    {"wait_idle": true},
+    {"expect": [
+      {"ptr": "/doc/kind", "eq": "pattern"},
+      {"ptr": "/pattern/preview", "eq": true},
+      {"ptr": "/pattern/textured_pieces", "eq": 2},
+      {"ptr": "/pattern/texture_problems", "eq": ""},
+      {"ptr": "/stale", "eq": false},
+      {"ptr": "/lifecycle/installed_matches", "eq": true}
+    ]},
+    {"save": {"ptr": "/doc/fingerprint", "as": "fp"}},
+
+    {"log": "the preview is a view option: off -> plain colour fill, on -> textured again (document unchanged)"},
+    {"save": {"ptr": "/doc/revision", "as": "rev0"}},
+    {"click": "Fabric texture preview (2D, visual only)"},
+    {"wait_frames": 2},
+    {"expect": [{"ptr": "/pattern/preview", "eq": false}, {"ptr": "/pattern/textured_pieces", "eq": 0}, {"ptr": "/doc/revision", "eq_var": "rev0"}]},
+    {"click": "Fabric texture preview (2D, visual only)"},
+    {"wait_frames": 2},
+    {"expect": [{"ptr": "/pattern/preview", "eq": true}, {"ptr": "/pattern/textured_pieces", "eq": 2}]},
+
+    {"log": "scale and rotation: visual-only document edits (new revision, construction unchanged, 3D garment still current)"},
+    {"click": "Striped cotton", "prefix": true},
+    {"set_value": "Texture repeat (m)", "scroll_near": "Texture file (2D preview)", "value": 0.05},
+    {"set_value": "Texture rotation (deg)", "scroll_near": "Texture file (2D preview)", "value": 30.0},
+    {"click": "Apply fabric texture", "scroll_near": "Texture file (2D preview)"},
+    {"wait_frames": 2},
+    {"expect": [
+      {"ptr": "/doc/revision", "ne_var": "rev0"},
+      {"ptr": "/doc/fabrics/1/texture", "eq": "stripe.png"},
+      {"ptr": "/doc/fabrics/1/scale", "ge": 0.0499},
+      {"ptr": "/doc/fabrics/1/scale", "le": 0.0501},
+      {"ptr": "/doc/fabrics/1/rotation", "ge": 29.9},
+      {"ptr": "/doc/fabrics/1/rotation", "le": 30.1},
+      {"ptr": "/pattern/textured_pieces", "eq": 2},
+      {"ptr": "/stale", "eq": false},
+      {"ptr": "/lifecycle/installed_matches", "eq": true},
+      {"ptr": "/doc/fingerprint", "eq_var": "fp"}
+    ]},
+
+    {"log": "missing file: reported, plain colour fallback, the reference is kept"},
+    {"set_text": "Texture file (2D preview)", "scroll_near": "Texture file (2D preview)", "text": "missing_stripe.png"},
+    {"click": "Apply fabric texture", "scroll_near": "Texture file (2D preview)"},
+    {"wait_frames": 2},
+    {"expect": [
+      {"ptr": "/doc/fabrics/1/texture", "eq": "missing_stripe.png"},
+      {"ptr": "/pattern/textured_pieces", "eq": 0},
+      {"ptr": "/pattern/texture_problems", "contains": "striped: TEXTURE_MISSING"},
+      {"ptr": "/stale", "eq": false}
+    ]},
+
+    {"log": "invalid file (not an image): reported with its own code"},
+    {"set_text": "Texture file (2D preview)", "scroll_near": "Texture file (2D preview)", "text": "not_an_image.png"},
+    {"click": "Apply fabric texture", "scroll_near": "Texture file (2D preview)"},
+    {"wait_frames": 2},
+    {"expect": [
+      {"ptr": "/pattern/textured_pieces", "eq": 0},
+      {"ptr": "/pattern/texture_problems", "contains": "striped: TEXTURE_"},
+      {"ptr": "/pattern/texture_problems", "not_contains": "TEXTURE_MISSING"},
+      {"ptr": "/stale", "eq": false}
+    ]},
+
+    {"log": "change back to the valid texture"},
+    {"set_text": "Texture file (2D preview)", "scroll_near": "Texture file (2D preview)", "text": "stripe.png"},
+    {"click": "Apply fabric texture", "scroll_near": "Texture file (2D preview)"},
+    {"wait_frames": 2},
+    {"expect": [{"ptr": "/pattern/textured_pieces", "eq": 2}, {"ptr": "/pattern/texture_problems", "eq": ""}]},
+
+    {"log": "remove the texture: plain colour, no problem listed"},
+    {"click": "Remove fabric texture", "scroll_near": "Texture file (2D preview)"},
+    {"wait_frames": 2},
+    {"expect": [{"ptr": "/doc/fabrics/1/texture", "eq": ""}, {"ptr": "/pattern/textured_pieces", "eq": 0}, {"ptr": "/pattern/texture_problems", "eq": ""}]},
+    {"log": "apply it again (Undo of texture edits is covered by test_desktop_document_lifecycle; the panel's Undo button after a column scroll is not operated here, see PHASE_14 report section 9)"},
+    {"set_text": "Texture file (2D preview)", "text": "stripe.png", "scroll_near": "Remove fabric texture"},
+    {"click": "Apply fabric texture", "scroll_near": "Texture file (2D preview)"},
+    {"wait_frames": 2},
+    {"expect": [{"ptr": "/doc/fabrics/1/texture", "eq": "stripe.png"}, {"ptr": "/pattern/textured_pieces", "eq": 2}, {"ptr": "/busy", "eq": false}, {"ptr": "/stale", "eq": false}]},
+
+    {"log": "save next to the texture and reopen: the reference, scale and rotation persist and the preview shows again"},
+    {"click": "File", "window": "AppMasterWindow"},
+    {"wait_frames": 2},
+    {"click": "Save Project As..."},
+    {"wait_frames": 2},
+    {"set_text": "Save Path (.clo3d.json)", "text": "ui_fixtures/texture_pattern_saved.clo3d.json", "window": "Save Garment Project As"},
+    {"click": "Save", "window": "Save Garment Project As"},
+    {"wait_frames": 2},
+    {"expect": [{"ptr": "/doc/dirty", "eq": false}, {"ptr": "/doc/path", "contains": "texture_pattern_saved"}, {"file": "ui_fixtures/texture_pattern_saved.clo3d.json", "min_bytes": 1000}]},
+    {"log": "reopen through File > Open Project (the document is clean: no question)"},
+    {"click": "File", "window": "AppMasterWindow"},
+    {"wait_frames": 2},
+    {"click": "Open Project..."},
+    {"wait_frames": 2},
+    {"set_text": "Document Path (.json/.clo3d)", "text": "ui_fixtures/texture_pattern_saved.clo3d.json", "window": "Open Garment Project"},
+    {"click": "Load", "window": "Open Garment Project"},
+    {"expect": [{"ptr": "/lifecycle/pending", "eq": false}, {"ptr": "/lifecycle/replace_status", "eq": 1}]},
+    {"wait_idle": true},
+    {"wait_frames": 2},
+    {"expect": [
+      {"ptr": "/doc/path", "contains": "texture_pattern_saved"},
+      {"ptr": "/doc/fabrics/1/texture", "eq": "stripe.png"},
+      {"ptr": "/doc/fabrics/1/rotation", "ge": 29.9},
+      {"ptr": "/pattern/textured_pieces", "eq": 2},
+      {"ptr": "/doc/fingerprint", "eq_var": "fp"},
+      {"ptr": "/stale", "eq": false}
+    ]}
+  ]
+}

@@ -1,0 +1,211 @@
+{
+  "name": "Outfit Builder: tee + jeans designer workflow (phase 13; phase 14 unsaved-changes question)",
+  "clean": ["ui_tee_jeans.clo3d.json", "ui_tee_jeans_render.png"],
+  "steps": [
+    {"log": "open the Outfit Builder tab and create tee + jeans (mixed fitting poses: bind + trouser_fit)"},
+    {"log": "the studio tab bar is narrower than its tabs: its > arrow selects the next tab until the Outfit Builder's controls show (tab headers are not reported by the Dear ImGui item hooks)"},
+    {"reveal": "New: tee + jeans", "by_clicking": "##>", "window": "Character & Garment Studio", "max": 12},
+    {"wait_frames": 2},
+    {"click": "New: tee + jeans", "window": "Character & Garment Studio"},
+    {"expect": [
+      {"ptr": "/doc/kind", "eq": "outfit"},
+      {"ptr": "/doc/instance_count", "eq": 2},
+      {"ptr": "/doc/instances/0/kind", "eq": "jeans"},
+      {"ptr": "/doc/instances/1/kind", "eq": "fitted_tee"},
+      {"ptr": "/busy", "eq": true},
+      {"ptr": "/panel/feedback", "contains": "Building outfit"},
+      {"ptr": "/panel/feedback_kind", "eq": 0}
+    ]},
+    {"log": "long-running build: assembly (jeans fitted alone) then the final fit, with progress; wait for it"},
+    {"wait_idle": true},
+    {"expect": [
+      {"ptr": "/plan_error", "eq": ""},
+      {"ptr": "/build/garments", "eq": 2},
+      {"ptr": "/build/pose", "eq": "trouser_fit"},
+      {"ptr": "/build/parts/0/kind", "eq": "jeans"},
+      {"ptr": "/build/parts/0/transferred", "eq": false},
+      {"ptr": "/build/parts/1/kind", "eq": "fitted_tee"},
+      {"ptr": "/build/parts/1/preferred_pose", "eq": "bind"},
+      {"ptr": "/build/parts/1/transferred", "eq": true},
+      {"ptr": "/build/warnings", "ge": 1},
+      {"ptr": "/fit/has", "eq": true},
+      {"ptr": "/fit/finite", "eq": true},
+      {"ptr": "/metrics", "eq": 2},
+      {"ptr": "/stretch_reports", "eq": 2},
+      {"ptr": "/panel/feedback", "contains": "Fitted in"}
+    ]},
+    {"open": "Stretch distribution and hotspots", "window": "Character & Garment Studio"},
+    {"save": {"ptr": "/doc/revision", "as": "rev_created"}},
+
+    {"log": "select the tee and rename it"},
+    {"click": "g2  L1", "prefix": true, "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/panel/selected", "eq": "g2"}]},
+    {"set_text": "Name", "text": "Graphic tee", "window": "Character & Garment Studio"},
+    {"click": "Rename", "window": "Character & Garment Studio"},
+    {"expect": [
+      {"ptr": "/doc/instances/1/name", "eq": "Graphic tee"},
+      {"ptr": "/doc/dirty", "eq": true},
+      {"ptr": "/doc/can_undo", "eq": true},
+      {"ptr": "/doc/revision", "ne_var": "rev_created"},
+      {"ptr": "/stale", "eq": false}
+    ]},
+    {"log": "a rename is render-only: the fitted 3D result stays current (not stale)"},
+
+    {"log": "placement: slider entry, preview (dry run), nudge, reset, and an invalid value"},
+    {"save": {"ptr": "/doc/revision", "as": "rev_before_place"}},
+    {"set_value": "dy (m)", "value": 0.01, "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instances/1/dy", "ge": 0.0099}, {"ptr": "/doc/instances/1/dy", "le": 0.0101}, {"ptr": "/stale", "eq": true}]},
+    {"click": "+Z", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instances/1/dz", "ge": 0.0049}, {"ptr": "/doc/instances/1/dz", "le": 0.0051}]},
+    {"save": {"ptr": "/doc/revision", "as": "rev_placed"}},
+    {"click": "Preview", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/panel/feedback", "contains": "Preview (nothing changed)"}, {"ptr": "/doc/revision", "eq_var": "rev_placed"}]},
+    {"click": "Reset placement", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instances/1/dy", "eq": 0.0}, {"ptr": "/doc/instances/1/dz", "eq": 0.0}]},
+    {"save": {"ptr": "/doc/revision", "as": "rev_reset"}},
+    {"set_value": "dz (m)", "value": 0.5, "window": "Character & Garment Studio"},
+    {"expect": [
+      {"ptr": "/panel/feedback", "contains": "Rejected"},
+      {"ptr": "/panel/feedback", "contains": "OUT_OF_RANGE"},
+      {"ptr": "/panel/feedback_kind", "eq": 2},
+      {"ptr": "/doc/instances/1/dz", "eq": 0.0},
+      {"ptr": "/doc/revision", "eq_var": "rev_reset"}
+    ]},
+
+    {"log": "layer edit, undo, redo"},
+    {"set_text": "Layer (0 = innermost)", "text": "2", "x_frac": 0.15, "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instances/1/layer", "eq": 2}]},
+    {"click": "Undo", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instances/1/layer", "eq": 1}, {"ptr": "/doc/can_redo", "eq": true}]},
+    {"click": "Redo", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instances/1/layer", "eq": 2}]},
+    {"click": "Undo", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instances/1/layer", "eq": 1}]},
+
+    {"log": "parameter edit on the jeans (parametric generator)"},
+    {"click": "g1  L0", "prefix": true, "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/panel/selected", "eq": "g1"}]},
+    {"open": "Parameters", "window": "Character & Garment Studio"},
+    {"set_value": "Inseam", "prefix": true, "value": 0.74, "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/panel/feedback_kind", "eq": 0}, {"ptr": "/doc/revision", "ne_var": "rev_reset"}]},
+    {"close": "Parameters", "window": "Character & Garment Studio"},
+
+    {"log": "visibility: hiding every garment is refused at build time with a typed reason, shown in the panel"},
+    {"click": "##vis", "nth": 0, "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instances/0/visible", "eq": false}]},
+    {"click": "##vis", "nth": 1, "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instances/1/visible", "eq": false}]},
+    {"click": "Build & Fit", "prefix": true, "window": "Character & Garment Studio"},
+    {"expect": [
+      {"ptr": "/plan_error", "contains": "NO_VISIBLE_GARMENTS"},
+      {"ptr": "/panel/feedback", "contains": "Rejected"},
+      {"ptr": "/panel/feedback_kind", "eq": 2}
+    ]},
+    {"click": "Undo", "window": "Character & Garment Studio"},
+    {"click": "Undo", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instances/0/visible", "eq": true}, {"ptr": "/doc/instances/1/visible", "eq": true}]},
+    {"log": "Undo rebuilds the outfit in the background (assembly and fit of the restored revision); wait for it"},
+    {"expect": [{"ptr": "/busy", "eq": true}]},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/fit/has", "eq": true}, {"ptr": "/fit/finite", "eq": true}, {"ptr": "/plan_error", "eq": ""}]},
+
+    {"log": "fabric: create, missing texture reported, assign to the tee"},
+    {"open": "Fabrics and textures", "window": "Character & Garment Studio"},
+    {"set_text": "Fabric name", "text": "Indigo jersey", "window": "Character & Garment Studio"},
+    {"click": "Create fabric", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/fabric_count", "eq": 2}, {"ptr": "/panel/feedback_kind", "eq": 0}]},
+    {"click": "fabric_2", "prefix": true, "window": "Character & Garment Studio"},
+    {"set_text": "Texture file (.png/.ppm)", "text": "ui_missing_texture.png", "window": "Character & Garment Studio"},
+    {"click": "Apply texture", "window": "Character & Garment Studio"},
+    {"wait_frames": 2},
+    {"expect": [
+      {"ptr": "/panel/texture_ok", "eq": false},
+      {"ptr": "/panel/feedback", "contains": "not available"},
+      {"ptr": "/panel/feedback_kind", "eq": 1}
+    ]},
+    {"close": "Fabrics and textures", "window": "Character & Garment Studio"},
+    {"click": "g2  L1", "prefix": true, "window": "Character & Garment Studio"},
+    {"click": "Fabric", "window": "Character & Garment Studio"},
+    {"click": "fabric_2", "prefix": true, "window": "##Combo_00"},
+    {"expect": [{"ptr": "/doc/instances/1/fabric", "eq": "fabric_2"}]},
+
+    {"log": "unsaved changes guard (phase 14): New opens the 'Unsaved changes' question and changes nothing; Cancel keeps the outfit"},
+    {"save": {"ptr": "/doc/revision", "as": "rev_edited"}},
+    {"expect": [{"ptr": "/doc/kind", "eq": "outfit"}, {"ptr": "/doc/dirty", "eq": true}, {"ptr": "/doc/can_undo", "eq": true}]},
+    {"click": "New: tee + jeans", "window": "Character & Garment Studio"},
+    {"expect": [
+      {"ptr": "/panel/feedback", "contains": "UNSAVED_CHANGES"},
+      {"ptr": "/panel/feedback_kind", "eq": 1},
+      {"ptr": "/lifecycle/pending", "eq": true},
+      {"ptr": "/doc/revision", "eq_var": "rev_edited"},
+      {"ptr": "/doc/instances/1/name", "eq": "Graphic tee"}
+    ]},
+    {"wait_frames": 2},
+    {"click": "Cancel", "window": "Unsaved changes"},
+    {"expect": [
+      {"ptr": "/lifecycle/pending", "eq": false},
+      {"ptr": "/doc/revision", "eq_var": "rev_edited"},
+      {"ptr": "/doc/instances/1/name", "eq": "Graphic tee"},
+      {"ptr": "/doc/dirty", "eq": true}
+    ]},
+
+    {"log": "save"},
+    {"open": "Save / open", "window": "Character & Garment Studio"},
+    {"set_text": "Path", "text": "ui_tee_jeans.clo3d.json", "window": "Character & Garment Studio"},
+    {"click": "Save", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/dirty", "eq": false}, {"ptr": "/panel/feedback_kind", "eq": 0}, {"file": "ui_tee_jeans.clo3d.json", "min_bytes": 1000}]},
+
+    {"log": "build and fit the edited outfit; inspect; render"},
+    {"click": "Build & Fit", "prefix": true, "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/busy", "eq": true}]},
+    {"wait_idle": true},
+    {"expect": [
+      {"ptr": "/plan_error", "eq": ""},
+      {"ptr": "/build/pose", "eq": "trouser_fit"},
+      {"ptr": "/fit/has", "eq": true},
+      {"ptr": "/fit/finite", "eq": true},
+      {"ptr": "/metrics", "eq": 2},
+      {"ptr": "/stretch_reports", "eq": 2}
+    ]},
+    {"open": "Render", "window": "Character & Garment Studio"},
+    {"set_text": "Render file", "text": "ui_tee_jeans_render.png", "window": "Character & Garment Studio"},
+    {"click": "Render image", "window": "Character & Garment Studio"},
+    {"wait_frames": 3},
+    {"expect": [
+      {"ptr": "/panel/render_ok", "eq": true},
+      {"ptr": "/panel/feedback", "contains": "Rendered"},
+      {"file": "ui_tee_jeans_render.png", "min_bytes": 10000}
+    ]},
+
+    {"log": "reopen: a new empty outfit, then Open the saved file"},
+    {"click": "New empty outfit", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instance_count", "eq": 0}]},
+    {"open": "Save / open", "window": "Character & Garment Studio"},
+    {"set_text": "Path", "text": "ui_tee_jeans.clo3d.json", "window": "Character & Garment Studio"},
+    {"click": "Open", "window": "Character & Garment Studio"},
+    {"log": "the new outfit has never been saved: Open asks first and changes nothing; a second click is refused (phase 14: a repeated click never confirms)"},
+    {"expect": [
+      {"ptr": "/panel/feedback", "contains": "UNSAVED_CHANGES"},
+      {"ptr": "/panel/feedback_kind", "eq": 1},
+      {"ptr": "/lifecycle/pending", "eq": true},
+      {"ptr": "/doc/instance_count", "eq": 0}
+    ]},
+    {"click": "Open", "window": "Character & Garment Studio"},
+    {"expect": [
+      {"ptr": "/panel/feedback", "contains": "CONFIRMATION_PENDING"},
+      {"ptr": "/lifecycle/pending", "eq": true},
+      {"ptr": "/doc/instance_count", "eq": 0}
+    ]},
+    {"log": "Discard changes in the question opens the file"},
+    {"click": "Discard changes", "window": "Unsaved changes"},
+    {"expect": [
+      {"ptr": "/lifecycle/pending", "eq": false},
+      {"ptr": "/doc/instance_count", "eq": 2},
+      {"ptr": "/doc/instances/1/name", "eq": "Graphic tee"},
+      {"ptr": "/doc/instances/1/fabric", "eq": "fabric_2"},
+      {"ptr": "/doc/dirty", "eq": false}
+    ]},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/fit/has", "eq": true}, {"ptr": "/fit/finite", "eq": true}, {"ptr": "/build/pose", "eq": "trouser_fit"}]}
+  ]
+}

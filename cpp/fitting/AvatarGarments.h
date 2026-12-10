@@ -13,7 +13,8 @@
 
 namespace clo3d {
 
-enum class GarmentKind { FittedTee, Skirt, LegacyShell, SetInSleeveTee, RevisedSkirt, Jeans, DenimShorts, Blouse, SareeBlouse, SareeOutfit, SchoolUniform, BoxerShorts, Briefs, BoxerBriefs };
+enum class GarmentKind { FittedTee, Skirt, LegacyShell, SetInSleeveTee, RevisedSkirt, Jeans, DenimShorts, Blouse, SareeBlouse, SareeOutfit, SchoolUniform, BoxerShorts, Briefs, BoxerBriefs,
+                         CustomPattern /* editable pattern document (PatternModel.h); built from GarmentDocument, never by kind */ };
 
 inline const char* garmentKindName(GarmentKind k) {
     switch (k) {
@@ -31,6 +32,7 @@ inline const char* garmentKindName(GarmentKind k) {
         case GarmentKind::BoxerShorts: return "Boxer shorts (5 panels, elastic waistband, woven cotton)";
         case GarmentKind::Briefs: return "Briefs (6 panels, crotch gusset, leg bindings, cotton jersey)";
         case GarmentKind::BoxerBriefs: return "Boxer briefs (8 panels, crotch gusset, leg panels, hem bands, cotton jersey)";
+        case GarmentKind::CustomPattern: return "Custom pattern (editable pieces and seams; not a registered garment)";
     }
     return "?";
 }
@@ -54,13 +56,25 @@ class AvatarGarments {
 public:
     static AvatarGarment fittedTee(const BodyLandmarks& L, float spacing = 0.025f) {
         AvatarGarment g;
+        PanelArrangement front, back;
+        g.pattern = fittedTeeLayout(L, front, back);
+        g.sewn = SewnGarmentBuilder::build(g.pattern, {front, back}, spacing);
+        g.sim.postCollisionSeamPasses = 1;
+        g.sim.bodyFrictionSubstepReference = true;   // enabled: 11/11 Accurate within, none worse (GARMENT_BODY_FRICTION_ROLLOUT.md)
+        return g;
+    }
+
+    // The grown-on tee's pattern and curved-plane arrangements (exactly the values fittedTee builds with; also read
+    // by the pattern conversion, GarmentConversion.h).
+    static Garment fittedTeeLayout(const BodyLandmarks& L, PanelArrangement& front, PanelArrangement& back) {
         const FittedTeeParameters p = FittedTeeParameters::fromBody(
             L.neckBaseY, L.leftShoulder.x, L.leftShoulder.y, L.upperArmRadius, L.leftElbow.x, L.leftElbow.y,
             L.chestHalfWidth, L.hipHalfWidth, L.leftHip.y);
-        g.pattern = FittedTeePatternGenerator::generate(p);
+        Garment pattern = FittedTeePatternGenerator::generate(p);
         const float armFront = L.armCenterZ + L.upperArmRadius + 0.05f;
         const float armBack = L.armCenterZ - L.upperArmRadius - 0.05f;
-        PanelArrangement front, back;
+        front = PanelArrangement{};
+        back = PanelArrangement{};
         front.zCenter = L.torsoFrontZ + 0.05f;
         front.curveLimitX = p.armpitX;
         front.curvature = std::max(0.0f, (front.zCenter - armFront) / (p.armpitX * p.armpitX));
@@ -68,10 +82,7 @@ public:
         back.zCenter = L.torsoBackZ - 0.05f;
         back.curveLimitX = p.armpitX;
         back.curvature = std::max(0.0f, (armBack - back.zCenter) / (p.armpitX * p.armpitX));
-        g.sewn = SewnGarmentBuilder::build(g.pattern, {front, back}, spacing);
-        g.sim.postCollisionSeamPasses = 1;
-        g.sim.bodyFrictionSubstepReference = true;   // enabled: 11/11 Accurate within, none worse (GARMENT_BODY_FRICTION_ROLLOUT.md)
-        return g;
+        return pattern;
     }
 
     // Set-in sleeve tee arranged around the body in the A-pose fitting pose. `poseJoints` are the joint positions of
@@ -166,15 +177,27 @@ public:
 
     static AvatarGarment skirt(const BodyLandmarks& L, float spacing = 0.025f) {
         AvatarGarment g;
+        PanelArrangement front, back;
+        g.pattern = skirtLayout(L, front, back);
+        g.sewn = SewnGarmentBuilder::build(g.pattern, {front, back}, spacing);
+        g.fit.bandEdges = {"Waist"};
+        g.sim.bodyFrictionSubstepReference = false;  // stays off: Dance turn seam gap 3.4 -> 16.7 mm, p95 worse on 3 clips (GARMENT_BODY_FRICTION_ROLLOUT.md)
+        return g;
+    }
+
+    // The A-line skirt's pattern and curved-plane arrangements (exactly the values skirt builds with; also read by
+    // the pattern conversion, GarmentConversion.h).
+    static Garment skirtLayout(const BodyLandmarks& L, PanelArrangement& front, PanelArrangement& back) {
         SkirtParameters sp;
         sp.waistWidth = UnitValue::fromMeters(2.0f * (L.hipHalfWidth + 0.03f));
         sp.hemWidth = UnitValue::fromMeters(2.0f * (L.hipHalfWidth + 0.14f));
         sp.length = UnitValue::fromMeters(0.55f);
         BasicSkirtPatternGenerator gen;
-        g.pattern = gen.generate(sp);
+        Garment pattern = gen.generate(sp);
         const float waistY = L.spine1.y - 0.03f;
         const float halfW = L.hipHalfWidth + 0.03f;
-        PanelArrangement front, back;
+        front = PanelArrangement{};
+        back = PanelArrangement{};
         front.zCenter = L.torsoFrontZ + 0.04f;
         front.curveLimitX = halfW;
         front.curvature = std::max(0.0f, (front.zCenter - 0.02f) / (halfW * halfW));
@@ -184,10 +207,7 @@ public:
         back.curveLimitX = halfW;
         back.curvature = std::max(0.0f, (-0.06f - back.zCenter) / (halfW * halfW));
         back.yOffset = waistY;
-        g.sewn = SewnGarmentBuilder::build(g.pattern, {front, back}, spacing);
-        g.fit.bandEdges = {"Waist"};
-        g.sim.bodyFrictionSubstepReference = false;  // stays off: Dance turn seam gap 3.4 -> 16.7 mm, p95 worse on 3 clips (GARMENT_BODY_FRICTION_ROLLOUT.md)
-        return g;
+        return pattern;
     }
 };
 

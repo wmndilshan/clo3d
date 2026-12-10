@@ -1,0 +1,143 @@
+{
+  "name": "Document lifecycle through the real widgets (phase 14): unsaved changes during background builds",
+  "clean": ["ui_lifecycle.clo3d.json"],
+  "steps": [
+    {"wait_frames": 3},
+    {"log": "create skirt + tee and let it build"},
+    {"reveal": "New: skirt + tee", "by_clicking": "##>", "window": "Character & Garment Studio", "max": 12},
+    {"wait_frames": 2},
+    {"click": "New: skirt + tee", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/kind", "eq": "outfit"}, {"ptr": "/busy", "eq": true}, {"ptr": "/lifecycle/pending", "eq": false}]},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/fit/has", "eq": true}, {"ptr": "/stale", "eq": false}, {"ptr": "/plan_error", "eq": ""}]},
+    {"save": {"ptr": "/lifecycle/generation", "as": "gen_outfit"}},
+
+    {"log": "1. the phase 13 data-loss sequence: unsaved edit; New asks; a build starts (its messages replace the panel line); New is clicked once more"},
+    {"click": "g2  L1", "prefix": true, "window": "Character & Garment Studio"},
+    {"set_text": "Name", "text": "Edited tee", "window": "Character & Garment Studio"},
+    {"click": "Rename", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instances/1/name", "eq": "Edited tee"}, {"ptr": "/doc/dirty", "eq": true}, {"ptr": "/stale", "eq": false}]},
+    {"click": "New: skirt + tee", "window": "Character & Garment Studio"},
+    {"expect": [
+      {"ptr": "/lifecycle/pending", "eq": true},
+      {"ptr": "/panel/feedback", "contains": "UNSAVED_CHANGES"},
+      {"ptr": "/panel/feedback_kind", "eq": 1},
+      {"ptr": "/doc/instances/1/name", "eq": "Edited tee"}
+    ]},
+    {"click": "Build & Fit", "prefix": true, "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/busy", "eq": true}, {"ptr": "/lifecycle/pending", "eq": true}]},
+    {"click": "New: skirt + tee", "window": "Character & Garment Studio"},
+    {"expect": [
+      {"ptr": "/lifecycle/pending", "eq": true},
+      {"ptr": "/lifecycle/replace_status", "eq": 4},
+      {"ptr": "/panel/feedback", "contains": "CONFIRMATION_PENDING"},
+      {"ptr": "/lifecycle/generation", "eq_var": "gen_outfit"},
+      {"ptr": "/doc/instances/1/name", "eq": "Edited tee"},
+      {"ptr": "/doc/dirty", "eq": true}
+    ]},
+
+    {"log": "2. answering Cancel while the build runs keeps everything"},
+    {"click": "Cancel", "window": "Unsaved changes"},
+    {"expect": [
+      {"ptr": "/lifecycle/pending", "eq": false},
+      {"ptr": "/doc/instances/1/name", "eq": "Edited tee"},
+      {"ptr": "/lifecycle/generation", "eq_var": "gen_outfit"},
+      {"ptr": "/doc/dirty", "eq": true}
+    ]},
+
+    {"log": "3. cancel the running build: reported, document untouched, the installed fit (same state) stays current"},
+    {"click": "Cancel build", "window": "Character & Garment Studio"},
+    {"wait_idle": true},
+    {"expect": [
+      {"ptr": "/status", "contains": "cancelled"},
+      {"ptr": "/panel/feedback_kind", "eq": 1},
+      {"ptr": "/doc/instances/1/name", "eq": "Edited tee"},
+      {"ptr": "/stale", "eq": false}
+    ]},
+
+    {"log": "4. a stale answer: the document changes (Undo) while the question is open; Discard is refused, nothing replaced"},
+    {"click": "New empty outfit", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/lifecycle/pending", "eq": true}]},
+    {"click": "Undo", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/lifecycle/pending_stale", "eq": true}, {"ptr": "/busy", "eq": false}, {"ptr": "/stale", "eq": false}]},
+    {"wait_frames": 2},
+    {"click": "Discard changes", "window": "Unsaved changes"},
+    {"expect": [
+      {"ptr": "/lifecycle/pending", "eq": false},
+      {"ptr": "/message", "contains": "STALE_CONFIRMATION"},
+      {"ptr": "/lifecycle/generation", "eq_var": "gen_outfit"},
+      {"ptr": "/doc/instance_count", "eq": 2}
+    ]},
+    {"click": "Redo", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/instances/1/name", "eq": "Edited tee"}, {"ptr": "/busy", "eq": false}]},
+
+    {"log": "5. stale completion: a construction edit during a build; its result is discarded and the 3D garment stays out of date"},
+    {"save": {"ptr": "/lifecycle/stale_results", "as": "stale0"}},
+    {"click": "Build & Fit", "prefix": true, "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/busy", "eq": true}]},
+    {"click": "g2  L1", "prefix": true, "window": "Character & Garment Studio"},
+    {"click": "+Z", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/stale", "eq": true}, {"ptr": "/doc/instances/1/dz", "ge": 0.0049}]},
+    {"wait_idle": true},
+    {"expect": [
+      {"ptr": "/lifecycle/stale_results", "ne_var": "stale0"},
+      {"ptr": "/stale", "eq": true},
+      {"ptr": "/status", "contains": "Discarded a background"},
+      {"ptr": "/panel/feedback_kind", "eq": 1}
+    ]},
+
+    {"log": "6. Undo back to the installed state: no rebuild, current again"},
+    {"save": {"ptr": "/lifecycle/history_reuse", "as": "reuse0"}},
+    {"click": "Undo", "window": "Character & Garment Studio"},
+    {"expect": [
+      {"ptr": "/stale", "eq": false},
+      {"ptr": "/busy", "eq": false},
+      {"ptr": "/lifecycle/history_reuse", "ne_var": "reuse0"},
+      {"ptr": "/doc/instances/1/dz", "eq": 0.0}
+    ]},
+
+    {"log": "7. save; edit; Open asks; Save and continue writes the edit, then opens the saved file"},
+    {"open": "Save / open", "window": "Character & Garment Studio"},
+    {"set_text": "Path", "text": "ui_lifecycle.clo3d.json", "window": "Character & Garment Studio"},
+    {"click": "Save", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/dirty", "eq": false}, {"file": "ui_lifecycle.clo3d.json", "min_bytes": 1000}]},
+    {"set_text": "Name", "text": "Saved by the question", "window": "Character & Garment Studio"},
+    {"click": "Rename", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/doc/dirty", "eq": true}]},
+    {"click": "Open", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/lifecycle/pending", "eq": true}, {"ptr": "/panel/feedback", "contains": "UNSAVED_CHANGES"}]},
+    {"wait_frames": 2},
+    {"click": "Save and continue", "window": "Unsaved changes"},
+    {"expect": [
+      {"ptr": "/lifecycle/pending", "eq": false},
+      {"ptr": "/doc/dirty", "eq": false},
+      {"ptr": "/doc/instances/1/name", "eq": "Saved by the question"},
+      {"ptr": "/doc/path", "contains": "ui_lifecycle"},
+      {"ptr": "/lifecycle/generation", "ne_var": "gen_outfit"}
+    ]},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/stale", "eq": false}, {"ptr": "/fit/has", "eq": true}, {"ptr": "/fit/finite", "eq": true}]},
+
+    {"log": "8. a failed save keeps the question and the document; Discard then replaces"},
+    {"click": "g2  L1", "prefix": true, "window": "Character & Garment Studio"},
+    {"set_text": "Name", "text": "Unsaved again", "window": "Character & Garment Studio"},
+    {"click": "Rename", "window": "Character & Garment Studio"},
+    {"click": "New empty outfit", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/lifecycle/pending", "eq": true}]},
+    {"wait_frames": 2},
+    {"set_text": "Save to", "text": ".", "window": "Unsaved changes"},
+    {"click": "Save and continue", "window": "Unsaved changes"},
+    {"expect": [
+      {"ptr": "/lifecycle/pending", "eq": true},
+      {"ptr": "/message", "contains": "SAVE_FAILED"},
+      {"ptr": "/doc/instances/1/name", "eq": "Unsaved again"},
+      {"ptr": "/doc/dirty", "eq": true}
+    ]},
+    {"click": "Discard changes", "window": "Unsaved changes"},
+    {"expect": [
+      {"ptr": "/lifecycle/pending", "eq": false},
+      {"ptr": "/doc/instance_count", "eq": 0},
+      {"ptr": "/doc/path", "eq": ""}
+    ]}
+  ]
+}

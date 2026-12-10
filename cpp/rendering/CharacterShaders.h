@@ -77,6 +77,9 @@ uniform vec3 u_SareeBody, u_SareeSecondary, u_SareeBorder, u_SareePallu, u_Saree
 uniform vec4 u_SareeWidths;    // border width, inner border width, inner border gap, pallu end border
 uniform vec4 u_SareeMotif;     // motif scale, motif spacing, zari strength, seed
 uniform vec4 u_SareeOptions;   // pallu design, symmetry, show borders, show motifs
+uniform sampler2D u_FabricTexture;   // optional fabric texture (render-only), sRGB
+uniform int u_HasTexture;      // 0 none, 1 multiply albedo by the texture sampled in pattern space
+uniform vec2 u_TextureXform;   // repeat size (m), rotation (radians)
 
 const float PI = 3.14159265;
 
@@ -291,6 +294,12 @@ void main() {
     } else {
         float zari = 0.0;
         if (u_SareeMode == 1) albedo = sareeSurface(vTexCoord, zari);
+        if (u_HasTexture == 1) {
+            // Fabric texture tiled in pattern space (cloth UVs are metres): one repeat every u_TextureXform.x metres.
+            float ct = cos(u_TextureXform.y), st = sin(u_TextureXform.y);
+            vec2 tr = vec2(ct * vTexCoord.x - st * vTexCoord.y, st * vTexCoord.x + ct * vTexCoord.y) / max(u_TextureXform.x, 1e-3);
+            albedo *= srgbToLinear(texture(u_FabricTexture, tr).rgb);
+        }
         albedo = applyWeave(albedo, vTexCoord);
         if (u_ClothPattern > 0) {
             // Stripes / check in pattern space (attached to the cloth, anti-aliased with the same band as the saree engine).

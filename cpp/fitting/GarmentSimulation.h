@@ -42,6 +42,12 @@ struct ClothSimSettings {
     bool floorCollision = true;     // ground plane y = floorY
     bool excludeSewnClusters = true; // treat every particle of a multi-panel seam junction as adjacent (self-collision)
     int postCollisionSeamPasses = 0; // extra sewing re-solve + re-projection passes per substep (0 = off)
+    // Per-particle values for multi-garment outfits (OutfitBuilder.h, phase 13). Both empty by default: the scalars
+    // above apply to every particle and the arithmetic is exactly the single-garment path. When set (one entry per
+    // particle): body friction of each particle (its garment's fabric), and the number of post-collision seam passes
+    // each sewing pair takes part in (by its first particle; postCollisionSeamPasses is then the largest).
+    std::vector<float> particleFriction;
+    std::vector<uint8_t> particleSeamPasses;
     // Layered garments (saree over blouse): vertices [0, layerSplit) form the inner layer, the rest the outer layer.
     // Every substep, after body projection, outer particles closer than layerThickness to (or behind) an inner-layer
     // triangle within layerQueryRadius are pushed out along that triangle's outward normal. 0 = off (default).
@@ -630,8 +636,10 @@ private:
             }
             lap(profile.attachments);
             projectionCache_.only = nullptr;
+            projectionCache_.friction = settings_.particleFriction.size() == solver_.positions.size() ? &settings_.particleFriction : nullptr;
             ProjectionStats ps = collider_->project(solver_.positions, solver_.invMass, settings_.thickness,
                                                     &solver_.prevPositions, settings_.friction, &projectionCache_, armSide_.mode != 0 ? &armSide_ : nullptr);
+            projectionCache_.friction = nullptr;
             lap(profile.projection);
             // Optional seam/collision alternation: re-solve sewing after projection, then project again, so pairs
             // separated by the projection are pulled back together where the geometry allows.
@@ -639,10 +647,14 @@ private:
             // move (sewing endpoints): every other particle is unchanged and was already >= thickness outside the
             // same query surface, so projecting it again is exactly a no-op.
             const float h = n > 0 ? lastDt_ / static_cast<float>(n) : 0.0f;
+            const std::vector<uint8_t>* seamPasses = settings_.particleSeamPasses.size() == solver_.positions.size() ? &settings_.particleSeamPasses : nullptr;
             for (int pass = 0; pass < settings_.postCollisionSeamPasses && h > 0.0f; ++pass) {
                 reprojectMask_.assign(projectionCache_.corrected.begin(), projectionCache_.corrected.end());
                 reprojectMask_.resize(solver_.positions.size(), 0);
+                if (seamPasses)
+                    for (size_t i = 0; i < reprojectMask_.size(); ++i) if ((*seamPasses)[i] <= pass) reprojectMask_[i] = 0;
                 for (auto& c : solver_.sewingConstraints) {
+                    if (seamPasses && (*seamPasses)[c.p1] <= pass) continue;   // per garment: this pair's garment asked for fewer passes
                     c.lambda = 0.0f;
                     const Vec3 p1Before = solver_.positions[c.p1];
                     const Vec3 p2Before = solver_.positions[c.p2];

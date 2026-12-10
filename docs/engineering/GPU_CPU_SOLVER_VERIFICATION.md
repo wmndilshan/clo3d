@@ -172,6 +172,8 @@ Five builds of identical physics that differ only in the rounding of three solve
 | briefs Spin (waived) | | 11–14 |
 | briefs Dance turn | 0.196–0.203 | |
 
+**Correction (phase 7, [`ACCEPTANCE_METRIC_INTEGRITY_AND_VALIDATION_READINESS.md`](ACCEPTANCE_METRIC_INTEGRITY_AND_VALIDATION_READINESS.md) section D.3).** This count is the **raw** outcome, without waivers and from the 3-decimal printed values. Counted from the variants' own gated `FAIL` lines, **4 of 33** gated rows flip: shorts Squat and Dance step, boxer shorts Spin, briefs Dance turn. The two Spin rows of shorts and briefs flip only in their waived penetration fraction.
+
 These rows are **NUMERICALLY_SENSITIVE**. Boxer briefs across the 5 ensemble members plus FMA:
 - stretch p95 ≥ 0.211 in every clip of every build;
 - Spin penetration 12–23 of 1090 (1.10–2.11%);
@@ -292,7 +294,37 @@ No "remove it" notices. The final full suite is a third run (section 7).
 
 ## 7. Full regression
 
-See `PROJECT_STATE.md`. Results are filled in when the run completes.
+Run on 2026-11-22 from `build-main-post-merge` (GCC 12.2, RelWithDebInfo `-O2`, Intel HD Graphics 530):
+
+```
+cmake --build . -j 4                          # exit 0, 2,380 s
+ctest --timeout 6000 -j 3 --output-on-failure # exit 8, 9,904 s wall
+```
+
+| Count | Value |
+|---|---|
+| Registered | 124 (123 plus `test_gpu_cpu_feature_parity`) |
+| Run | 123 |
+| Passed | 122 |
+| Failed | 1: `test_boxer_briefs_motion_cloth` (exit 0xc0000409, the failed `CLO3D_CHECK` abort): stretch in all 11 Accurate clips, plus Spin penetration 23/1090 |
+| Disabled | 1: `test_backend_client_live_server` (needs a live server; not run, not counted as a pass) |
+| Skipped (return code 125) | 0. Every GPU test ran on the hardware context: `test_gpu_cpu_parity` 38 s, `test_gpu_shader_failures` 6 s, `test_gpu_cpu_feature_parity` 80 s |
+| Timeouts | 0 |
+
+Longest tests: saree Kandyan 2,850 s, school uniform 2,412 s, saree Nivi 2,121 s, saree over sandal 1,685 s. `test_xpbd_cloth` (with the strengthened reference-equivalence test) took 80 s.
+
+**Reproducibility against the phase 5 run.** The METRIC and SAREE lines of every test were compared with the previous full run, with timing fields excluded. The motion tests of shorts, boxer shorts, briefs, boxer briefs, jeans, blouse, both sarees and school uniform are bit-identical. The remaining differences are wall-clock fields only, such as `fit_ms`, `step_ms`, `measure_ms` and the async-build poll counters (`polls`, `phases`, `ended_at_s`). `identical_to_sync=1` still holds. The new GATE lines do not change any outcome. No `NOTE ... remove it from the known list` line appears, and every waived row exceeds its limit with its documented value.
+
+**GATE classification of the 82 gated (Accurate) rows** (blouse, boxer briefs, boxer shorts, briefs, jeans and shorts 11 each; sarees 8 each):
+
+| Class | Rows |
+|---|---|
+| PASS | 58 |
+| PASS_NEAR_LIMIT | 13: shorts Squat, Dance step, Dance turn (stretch margin +0.0016); boxer shorts Jump, Spin; briefs Jump, Dance turn, Moonwalk; jeans Jump, Moonwalk; Nivi Spin, Dance mandiya (depth margin +0.036 mm); Kandyan Spin |
+| FAIL | 9 (boxer briefs) |
+| FAIL_NEAR_LIMIT | 2 (boxer briefs Spin penetration −0.0011; Pose point stretch −0.0115) |
+
+NEAR_LIMIT means that at least one metric lies within the rounding-sensitivity band of section 4. It is a robustness flag; it does not change any outcome. The saree under-blouse, tuck and pallu metrics have no measured band and were not assessed.
 
 ## 8. Remaining risks
 

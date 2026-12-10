@@ -69,11 +69,15 @@ add_library(imgui_lib STATIC
     ${imgui_SOURCE_DIR}/imgui_demo.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
+    # Phase 13: Dear ImGui test-engine hooks (item registry for the desktop --ui-script harness). Inert unless a context
+    # sets TestEngineHookItems (only the --ui-script mode does); see cpp/ui_test/ImGuiTestHooks.h.
+    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/ui_test/ImGuiTestHooks.cpp
 )
 target_include_directories(imgui_lib PUBLIC
     ${imgui_SOURCE_DIR}
     ${imgui_SOURCE_DIR}/backends
 )
+target_compile_definitions(imgui_lib PUBLIC IMGUI_ENABLE_TEST_ENGINE)
 target_link_libraries(imgui_lib PUBLIC glfw opengl32)
 
 # 4. nlohmann_json

@@ -165,6 +165,13 @@ public:
         shader.setUniform3f("u_ClothPatternColor", mat.clothPatternColor.x, mat.clothPatternColor.y, mat.clothPatternColor.z);
         shader.setUniform3f("u_ClothPatternParams", mat.clothPatternParams.x, mat.clothPatternParams.y, mat.clothPatternParams.z);
         shader.setUniform1f("u_FoldShading", mat.foldShading);
+        shader.setUniform1i("u_HasTexture", mat.textureId != 0 ? 1 : 0);
+        if (mat.textureId != 0) {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, mat.textureId);
+            shader.setUniform1i("u_FabricTexture", 0);
+            shader.setUniform2f("u_TextureXform", mat.textureScaleM, mat.textureRotationRad);
+        }
         if (mat.saree) {
             const SareeDesign& d = *mat.saree;
             shader.setUniform1i("u_SareeFamily", static_cast<int>(d.family));

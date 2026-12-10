@@ -1,7 +1,7 @@
 # Garment fitting and body-driven cloth simulation (sewn pattern garments on an animated avatar).
 add_library(clo3d_fitting INTERFACE)
 target_include_directories(clo3d_fitting INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(clo3d_fitting INTERFACE clo3d_avatar clo3d_garment clo3d_pattern clo3d_physics clo3d_scene)
+target_link_libraries(clo3d_fitting INTERFACE clo3d_avatar clo3d_garment clo3d_pattern clo3d_physics clo3d_scene nlohmann_json::nlohmann_json)
 
 if(BUILD_TESTING)
     add_executable(test_garment_fitting tests/test_garment_fitting.cpp)
@@ -62,6 +62,52 @@ if(BUILD_TESTING)
     add_executable(test_motion_metrics tests/test_motion_metrics.cpp)
     target_link_libraries(test_motion_metrics PRIVATE clo3d_fitting)
     add_test(NAME test_motion_metrics COMMAND test_motion_metrics)
+endif()
+
+if(BUILD_TESTING)
+    # Read-only cloth/body surface clearance diagnostics (SurfaceClearance.h) on constructed geometry (no body asset, fast).
+    add_executable(test_surface_clearance tests/test_surface_clearance.cpp)
+    target_link_libraries(test_surface_clearance PRIVATE clo3d_fitting)
+    add_test(NAME test_surface_clearance COMMAND test_surface_clearance)
+    # Supplementary clearance report of the motion harness (MotionClearanceReport.h): read-only and deterministic.
+    # BODY_CLOTH_CONTACT_AND_EXTERIOR_HULL_VALIDATION.md section C.
+    add_executable(test_motion_clearance_report tests/test_motion_clearance_report.cpp)
+    target_link_libraries(test_motion_clearance_report PRIVATE clo3d_fitting)
+    add_test(NAME test_motion_clearance_report COMMAND test_motion_clearance_report)
+    # Application-facing analysis module (engine CLI / agent tools) == registered test path; waivers mirrored.
+    add_executable(test_garment_engineering_analysis tests/test_garment_engineering_analysis.cpp)
+    target_link_libraries(test_garment_engineering_analysis PRIVATE clo3d_fitting)
+    add_test(NAME test_garment_engineering_analysis COMMAND test_garment_engineering_analysis)
+    # Editable pattern documents + unified design commands (PatternModel.h, PatternCommands.h).
+    add_executable(test_pattern_design tests/test_pattern_design.cpp)
+    target_link_libraries(test_pattern_design PRIVATE clo3d_fitting)
+    add_test(NAME test_pattern_design COMMAND test_pattern_design)
+    # Outfit documents (schema v4), garment library, pattern conversion, layered outfit build (phase 12).
+    add_executable(test_outfit_document tests/test_outfit_document.cpp)
+    target_link_libraries(test_outfit_document PRIVATE clo3d_fitting)
+    add_test(NAME test_outfit_document COMMAND test_outfit_document)
+    # Document lifecycle rules: build key classification, unsaved-changes replacement guard (phase 14).
+    add_executable(test_document_lifecycle tests/test_document_lifecycle.cpp)
+    target_link_libraries(test_document_lifecycle PRIVATE clo3d_fitting)
+    add_test(NAME test_document_lifecycle COMMAND test_document_lifecycle)
+    # Fabric textures: decoder, document references, visual-only (phase 12).
+    add_executable(test_fabric_texture tests/test_fabric_texture.cpp)
+    target_link_libraries(test_fabric_texture PRIVATE clo3d_fitting)
+    add_test(NAME test_fabric_texture COMMAND test_fabric_texture)
+    # Mixed fitting poses (outfit pose, arrangement transfer) and the outfit settings model (phase 13).
+    add_executable(test_outfit_mixed_pose tests/test_outfit_mixed_pose.cpp)
+    target_link_libraries(test_outfit_mixed_pose PRIVATE clo3d_fitting)
+    add_test(NAME test_outfit_mixed_pose COMMAND test_outfit_mixed_pose)
+    # Diagnostic, not a CTest test: outfit local-stretch investigation (phase 13; PHASE_13_IMPLEMENTATION_REPORT.md).
+    add_executable(diagnostic_outfit_stretch tests/diagnostic_outfit_stretch.cpp)
+    target_link_libraries(diagnostic_outfit_stretch PRIVATE clo3d_fitting)
+    # Diagnostic, not a CTest test: SMPL self-overlap, overlap mask vs exterior hull (BODY_CLOTH_CONTACT_AND_EXTERIOR_HULL_VALIDATION.md).
+    add_executable(diagnostic_body_self_overlap tests/diagnostic_body_self_overlap.cpp)
+    target_link_libraries(diagnostic_body_self_overlap PRIVATE clo3d_fitting)
+    # Diagnostic, not a CTest test: collision offset (fit / motion), mesh resolution, substeps / iterations and triangle /
+    # edge / swept clearance study. COLLISION_OFFSET_AND_SURFACE_CLEARANCE_VALIDATION.md.
+    add_executable(diagnostic_collision_clearance tests/diagnostic_collision_clearance.cpp)
+    target_link_libraries(diagnostic_collision_clearance PRIVATE clo3d_fitting)
 endif()
 
 if(BUILD_TESTING)
@@ -195,4 +241,8 @@ if(BUILD_TESTING)
     # Body collision geometry diagnostic (not a test): SCHOOL_UNIFORM_UNIFIED_COLLISION_DESIGN.md.
     add_executable(diagnostic_body_collision_geometry tests/diagnostic_body_collision_geometry.cpp)
     target_link_libraries(diagnostic_body_collision_geometry PRIVATE clo3d_fitting)
+
+    add_executable(test_garment_document tests/test_garment_document.cpp)
+    target_link_libraries(test_garment_document PRIVATE clo3d_fitting clo3d_serialization)
+    add_test(NAME test_garment_document COMMAND test_garment_document)
 endif()

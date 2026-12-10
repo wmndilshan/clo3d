@@ -22,6 +22,7 @@
 #include "ViewportRenderer.h"
 #include "AccessoriesSession.h"
 #include "PngWriter.h"
+#include "UiScriptDriver.h"
 #include <chrono>
 #include <cstring>
 
@@ -30,6 +31,8 @@ namespace {
 //   --smoke-frames N     exit after N frames (counted after fitting when --wait-fit is given)
 //   --wait-fit           do not count frames until the garment fit has finished
 //   --screenshot FILE    write the final frame as PNG
+//   --render FILE        write the final frame's 3D SCENE region only (no UI) as PNG, with the project's scene
+//                        settings (camera, background, light); used by the render_garment_document agent job
 //   --capture-frames a,b,c  also write these frames of the same run, as FILE with _fN added to its stem
 //   --view3d             full 3D viewport instead of split 2D/3D
 //   --collapse-studio    start with the Character & Garment Studio window collapsed (unobstructed captures)
@@ -44,10 +47,12 @@ namespace {
 //   --footwear-wireframe, --footwear-tab, --orbit YAW PITCH (degrees, absolute), --target X Z (camera target), --no-floor
 //   --garment school_uniform | school_uniform_notie, --no-fold-shading
 //   --garment boxer_shorts (GARMENT_LIBRARY_UNDERWEAR.md), --garment briefs (BRIEFS_IMPLEMENTATION_AND_VALIDATION.md), --garment boxer_briefs
+//   --ui-script FILE     run a UI script (UiScriptDriver.h): real input events on the real widgets; exit 0 = passed, 3 = failed
 struct LaunchOptions {
     int smokeFrames = -1;
     bool waitFit = false;
     std::string screenshot;
+    std::string render;   // --render FILE: scene-region capture
     std::vector<int> captureFrames;
     bool view3d = false;
     std::string garment, clip, bvh, camera;
@@ -57,6 +62,7 @@ struct LaunchOptions {
     int collision = -1;         // school uniform: SchoolUniformConfig::collision (-1: the default; 0 legacy, 1 arm-side rule, 2 exterior)
     float frameY = -1.0f, frameDistance = -1.0f;   // --frame Y DIST: close-up framing after the camera preset
     std::string outfit;                            // --outfit FILE: saree outfit definition (JSON)
+    std::string project;                           // --project FILE: persistent GarmentDocument JSON project
     int sareePattern = -1, blouseStyle = -1;       // --saree-pattern N, --blouse-style N
     bool inspect = false, attachments = false;     // --inspect (flat saree pattern), --attachments
     std::string accessory;
@@ -69,6 +75,7 @@ struct LaunchOptions {
     float orbitYaw = 0.0f, orbitPitch = 0.0f, targetX = 0.0f, targetZ = 0.0f;
     bool hasOrbit = false, hasTarget = false, noFloor = false, flatFoot = false, noGarmentContact = false, noAvatar = false;
     float heelHeightMm = -1.0f;
+    std::string uiScript;   // --ui-script FILE: drive the real UI with scripted input events (UiScriptDriver.h; phase 13)
 };
 
 LaunchOptions parseLaunchOptions(int argc, char** argv) {
@@ -79,6 +86,7 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
         if (a == "--smoke-frames") o.smokeFrames = std::atoi(next().c_str());
         else if (a == "--wait-fit") o.waitFit = true;
         else if (a == "--screenshot") o.screenshot = next();
+        else if (a == "--render") o.render = next();
         else if (a == "--capture-frames") { std::stringstream ss(next()); std::string t; while (std::getline(ss, t, ',')) o.captureFrames.push_back(std::stoi(t)); }
         else if (a == "--view3d") o.view3d = true;
         else if (a == "--garment") o.garment = next();
@@ -93,6 +101,7 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
         else if (a == "--no-skin") o.noSkin = true;
         else if (a == "--lighting") o.lighting = std::atoi(next().c_str());
         else if (a == "--frame") { o.frameY = std::stof(next()); o.frameDistance = std::stof(next()); }
+        else if (a == "--project") o.project = next();
         else if (a == "--outfit") o.outfit = next();
         else if (a == "--saree-pattern") o.sareePattern = std::atoi(next().c_str());
         else if (a == "--blouse-style") o.blouseStyle = std::atoi(next().c_str());
@@ -139,6 +148,7 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
         else if (a == "--accessories-file") o.accessoriesFile = next();
         else if (a == "--wearable-accessory") o.wearableAccessory = next();
         else if (a == "--accessories-wireframe") o.accessoriesWireframe = true;
+        else if (a == "--ui-script") o.uiScript = next();
     }
     if (o.wearableAccessory.empty() && !o.accessory.empty()) {
         if (clo3d::accessoryKindFromKey(o.accessory) != clo3d::AccessoryKind::None) {
@@ -309,6 +319,17 @@ int main(int argc, char** argv) {
         simulation.selectGarment(clo3d::GarmentKind::SareeOutfit, true, static_cast<int>(simulation.outfit().fabric));
     } else if (launch.garment == "saree_blouse") simulation.rebuildOutfit(false);
     else if (launch.garment == "saree" || launch.garment == "kandyan" || !launch.outfit.empty()) simulation.rebuildOutfit(true);
+    if (!launch.project.empty()) {
+        std::string msg;
+        if (!simulation.openProjectDocument(launch.project, msg, true)) {
+            std::cerr << "Project load failed: " << msg << "\n";
+            return 2;
+        }
+        std::cout << "PROJECT id=" << simulation.garmentDocument().documentId
+                  << " kind=" << simulation.garmentDocument().garmentKind
+                  << " rev=" << simulation.garmentDocument().revision
+                  << " fp=" << simulation.garmentDocument().construction.fingerprintHex << "\n";
+    }
     appShell.applyFabricLook(simulation);
     if (!launch.bvh.empty()) {
         std::string message;
@@ -336,7 +357,9 @@ int main(int argc, char** argv) {
     viewOptions.collisionDiagnostics = launch.collisionDiagnostics;
     viewOptions.foldShading = !launch.noFoldShading;
     simulation.collisionDiagnostics() = launch.collisionDiagnostics;
-    simulation.setAccurateCloth(launch.accurate);
+    // Phase 14: an opened project keeps its own saved quality unless --accurate is given (the launch default used to
+    // overwrite it silently, changing the document right after it was opened).
+    if (launch.accurate || launch.project.empty()) simulation.setAccurateCloth(launch.accurate);
     if (launch.camera == "front") appShell.camera().applyPreset(clo3d::Camera::Preset::Front);
     else if (launch.camera == "back") appShell.camera().applyPreset(clo3d::Camera::Preset::Back);
     else if (launch.camera == "left") appShell.camera().applyPreset(clo3d::Camera::Preset::Left);
@@ -344,10 +367,78 @@ int main(int argc, char** argv) {
     if (launch.frameDistance > 0.0f) appShell.camera().setFraming(launch.frameY, launch.frameDistance);
     if (launch.hasTarget) { appShell.camera().target.x = launch.targetX; appShell.camera().target.z = launch.targetZ; appShell.camera().setFraming(appShell.camera().target.y, appShell.camera().distance); }
     if (launch.hasOrbit) { appShell.camera().yaw = launch.orbitYaw; appShell.camera().pitch = launch.orbitPitch; appShell.camera().setFraming(appShell.camera().target.y, appShell.camera().distance); }
+    // A pattern project's own scene (camera, background, light) unless the launch options set the camera explicitly.
+    if (!launch.project.empty() && simulation.isDocumentGarment() && launch.camera.empty() && !launch.hasOrbit && launch.frameDistance <= 0.0f)
+        appShell.applySceneSettings(simulation, true);
     if (launch.noFloor) appShell.viewportOptions().showFloor = false;
     if (launch.noAvatar) appShell.viewportOptions().showAvatar = false;
     bool launchMotionStarted = false;
     int smokeFrame = 0;
+
+    // UI script (phase 13): the Dear ImGui item hooks record the widgets; the driver presses them with input events.
+    clo3d::ui::UiScriptDriver uiScript;
+    int exitCode = 0;
+    if (!launch.uiScript.empty()) {
+        std::string err;
+        if (!uiScript.load(launch.uiScript, err)) { std::cerr << err << "\n"; return 2; }
+        io.IniFilename = nullptr;   // window layout from the code, never from a user's imgui.ini
+        clo3d::uitest::setEnabled(ImGui::GetCurrentContext(), true);
+        std::cout << "UI_SCRIPT start " << launch.uiScript << std::endl;
+    }
+    // What the user can see / what the panels show, as JSON (the UI script's expectations read only this).
+    auto uiState = [&]() {
+        using nlohmann::json;
+        const auto& d = simulation.garmentDocument();
+        auto& panel = appShell.outfitWorkspace();
+        json inst = json::array();
+        for (const auto& i : d.instances)
+            inst.push_back({{"id", i.instanceId}, {"kind", i.garment.garmentKind}, {"name", i.garment.name}, {"layer", i.layer}, {"visible", i.visible},
+                            {"fabric", i.fabricId}, {"dx", i.placement.dx}, {"dy", i.placement.dy}, {"dz", i.placement.dz}, {"yaw", i.placement.yawDeg}});
+        const auto& r = simulation.outfitResult();
+        json parts = json::array();
+        for (const auto& p : r.parts)
+            parts.push_back({{"id", p.instanceId}, {"kind", p.kind}, {"preferred_pose", p.preferredPose}, {"transferred", p.poseTransfer.applied},
+                             {"moved", p.poseTransfer.moved}, {"settled", p.settledBeforeFinalFit}});
+        json fabrics = json::array();
+        for (const auto& fe : d.fabrics)
+            fabrics.push_back({{"id", fe.id}, {"name", fe.name}, {"texture", fe.visual.textureAsset}, {"scale", fe.visual.textureScaleM},
+                               {"rotation", fe.visual.textureRotationDeg}});
+        const auto& pw = appShell.patternWorkspace();
+        const auto& f = simulation.fitReport();
+        const bool busy = simulation.fitting() || simulation.outfitJob().busy() || simulation.documentOutfitPending() || simulation.outfitBuildBusy();
+        return json{{"busy", busy},
+                    {"doc", {{"kind", d.garmentKind}, {"name", d.name}, {"revision", d.revision}, {"dirty", simulation.documentDirty()},
+                             {"can_undo", simulation.canUndoDocument()}, {"can_redo", simulation.canRedoDocument()}, {"path", simulation.documentPath()},
+                             {"instance_count", d.instances.size()}, {"instances", inst}, {"fabric_count", d.fabrics.size()},
+                             {"fabrics", fabrics}, {"fingerprint", d.construction.fingerprintHex}}},
+                    {"pattern", {{"preview", pw.texturePreviewEnabled()}, {"textured_pieces", pw.texturedPieces()},
+                                 {"texture_problems", pw.textureProblems()}}},
+                    {"panel", {{"feedback", panel.feedback()}, {"feedback_kind", panel.feedbackKind()}, {"selected", panel.selected()},
+                               {"render_ok", panel.lastRenderOk()}, {"render_path", panel.lastRenderPath()}, {"texture", panel.textureShown()},
+                               {"texture_ok", panel.textureShownOk()}}},
+                    {"plan_error", simulation.outfitPlanError()},
+                    {"stale", simulation.patternBuildStale()},
+                    // Phase 14 document lifecycle: the pending "Unsaved changes" question and ownership counters.
+                    {"lifecycle", {{"pending", simulation.replacementPending()},
+                                   {"pending_action", simulation.pendingReplacement() ? simulation.pendingReplacement()->action : std::string()},
+                                   {"pending_stale", simulation.pendingReplacementStale()},
+                                   {"replace_status", static_cast<int>(simulation.lastReplaceStatus())},
+                                   {"generation", simulation.documentGeneration()}, {"epoch", simulation.documentEpoch()},
+                                   {"stale_results", simulation.staleJobResultsDiscarded()},
+                                   {"history_reuse", simulation.historyStepsReusingFit()},
+                                   {"history_rebuild", simulation.historyStepsRebuilding()},
+                                   {"job_revision", simulation.documentOutfitJob().revision()},
+                                   {"installed_matches", !simulation.installedBuildKey().empty() &&
+                                                         simulation.installedBuildKey() == simulation.currentBuildKey()}}},
+                    {"build", {{"garments", r.parts.size()}, {"pose", r.pose.name}, {"composite", r.pose.composite}, {"parts", parts},
+                               {"warnings", r.warnings.size()}, {"substeps", r.solver.substeps}}},
+                    {"fit", {{"has", simulation.hasFitReport()}, {"steps", f.steps}, {"finite", f.finite}, {"seam_gap_mm", f.maxSeamGap * 1000.0f},
+                             {"stretch_p95", f.strain.p95}}},
+                    {"metrics", simulation.outfitMetrics().size()},
+                    {"stretch_reports", simulation.outfitStretch().size()},
+                    {"status", simulation.status()},
+                    {"message", appShell.projectMessage()}};
+    };
 
     // ── Main Loop ────────────────────────────────────────────────────────────
     while (!glfwWindowShouldClose(window)) {
@@ -357,10 +448,10 @@ int main(int argc, char** argv) {
         float frameDt = std::chrono::duration<float>(now - lastFrameTime).count();
         lastFrameTime = now;
         frameDt = std::min(frameDt, 1.0f / 20.0f);  // clamp huge stalls (e.g. window drag)
-        if (launch.smokeFrames >= 0) frameDt = 1.0f / 60.0f;  // reproducible automated runs
+        if (launch.smokeFrames >= 0 || !launch.uiScript.empty()) frameDt = 1.0f / 60.0f;  // reproducible automated runs
 
         // Automated runs start motion/simulation once the garment fit is complete.
-        const bool preparing = simulation.fitting() || simulation.outfitJob().busy() || footwear.busy();
+        const bool preparing = simulation.fitting() || simulation.outfitJob().busy() || simulation.documentOutfitPending() || footwear.busy();
         if (!launchMotionStarted && !preparing && (launch.simulate || !launch.clip.empty() || !launch.bvh.empty())) {
             if (!launch.clip.empty() || !launch.bvh.empty()) simulation.motion().setPlaying(true);
             simulation.isSimulating() = launch.simulate;
@@ -375,6 +466,13 @@ int main(int argc, char** argv) {
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
+        if (!launch.uiScript.empty()) {
+            // Phase 14: a scripted run sees ONLY the script's input. The backend has just queued the real desktop's
+            // mouse / keyboard / focus events (a cursor over the window, a focus change on a loaded machine); they are
+            // dropped so they can never press a control the script did not press.
+            ImGui::GetIO().ClearEventsQueue();
+            uiScript.inject(ImGui::GetIO());
+        }
         ImGui::NewFrame();
 
         appShell.renderFrame(
@@ -388,10 +486,44 @@ int main(int argc, char** argv) {
         glClearColor(0.09f, 0.11f, 0.14f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         ImGui::Render();
+        if (!launch.uiScript.empty()) clo3d::uitest::frameEnded();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         viewportRenderer.renderScene(simulation, appShell.sceneOverlayBounds(), w, h);
+        // 3D scene region capture (UI "Render image" and --render): the scene's scissor rectangle only, no UI.
+        auto captureScene = [&](const std::string& file) {
+            const auto ob = appShell.sceneOverlayBounds();
+            if (!ob.valid || ob.width <= 0.0f || ob.height <= 0.0f) return false;
+            const ImGuiIO& io = ImGui::GetIO();
+            const float sx = io.DisplayFramebufferScale.x > 0.0f ? io.DisplayFramebufferScale.x : 1.0f;
+            const float sy = io.DisplayFramebufferScale.y > 0.0f ? io.DisplayFramebufferScale.y : 1.0f;
+            const int rx = std::max(0, static_cast<int>(ob.originX * sx)), rw = std::min(w - rx, static_cast<int>(ob.width * sx));
+            const int ryTop = std::max(0, static_cast<int>(ob.originY * sy)), rh = std::min(h - ryTop, static_cast<int>(ob.height * sy));
+            if (rw <= 0 || rh <= 0) return false;
+            std::vector<uint8_t> px(static_cast<size_t>(rw) * rh * 3), flipped(px.size());
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(rx, h - ryTop - rh, rw, rh, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+            for (int row = 0; row < rh; ++row)
+                std::memcpy(&flipped[static_cast<size_t>(row) * rw * 3], &px[static_cast<size_t>(rh - 1 - row) * rw * 3], static_cast<size_t>(rw) * 3);
+            const bool ok = clo3d::ui::writePngRgb(file, rw, rh, flipped);
+            std::cout << "RENDER file=" << file << " ok=" << ok << " width=" << rw << " height=" << rh << std::endl;
+            return ok;
+        };
+        {
+            std::string capturePath;
+            if (appShell.consumeCaptureRequest(capturePath)) appShell.reportCapture(captureScene(capturePath), capturePath);
+        }
+        if (!launch.uiScript.empty() && !uiScript.done()) {
+            uiScript.afterFrame(uiState);
+            if (uiScript.done()) {
+                const nlohmann::json st = uiState();
+                std::cout << "UI_SCRIPT " << (uiScript.passed() ? "PASSED" : "FAILED") << " " << uiScript.resultJson().dump() << "\n";
+                std::cout << "UI_FINAL_STATE " << st.dump() << std::endl;
+                exitCode = uiScript.passed() ? 0 : 3;
+                glfwSetWindowShouldClose(window, true);
+            }
+        }
 
-        if (launch.smokeFrames >= 0 && !(launch.waitFit && (simulation.fitting() || simulation.outfitJob().busy() || footwear.busy()))) {
+        if (launch.smokeFrames >= 0 && !(launch.waitFit && (simulation.fitting() || simulation.outfitJob().busy() || simulation.documentOutfitPending() || footwear.busy()))) {
             ++smokeFrame;
             if (!launch.screenshot.empty() && std::find(launch.captureFrames.begin(), launch.captureFrames.end(), smokeFrame) != launch.captureFrames.end()) {
                 std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 3);
@@ -408,6 +540,7 @@ int main(int argc, char** argv) {
                           << " collision=" << static_cast<int>(simulation.uniformConfigView().collision) << " camera=" << launch.camera << "\n";
             }
             if (smokeFrame >= launch.smokeFrames) {
+                if (!launch.render.empty() && !captureScene(launch.render)) std::cerr << "render write failed" << std::endl;
                 if (!launch.screenshot.empty()) {
                     std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 3);
                     glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -434,7 +567,7 @@ int main(int argc, char** argv) {
     ImGui::DestroyContext();
     glfwDestroyWindow(window);
     glfwTerminate();
-    return 0;
+    return exitCode;
 }
 
 #if 0

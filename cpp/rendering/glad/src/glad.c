@@ -64,6 +64,13 @@ PFNGLSCISSORPROC glad_glScissor = NULL;
 PFNGLDRAWARRAYSPROC glad_glDrawArrays = NULL;
 PFNGLREADPIXELSPROC glad_glReadPixels = NULL;
 PFNGLPIXELSTOREIPROC glad_glPixelStorei = NULL;
+PFNGLGENTEXTURESPROC glad_glGenTextures = NULL;
+PFNGLDELETETEXTURESPROC glad_glDeleteTextures = NULL;
+PFNGLBINDTEXTUREPROC glad_glBindTexture = NULL;
+PFNGLACTIVETEXTUREPROC glad_glActiveTexture = NULL;
+PFNGLTEXIMAGE2DPROC glad_glTexImage2D = NULL;
+PFNGLTEXPARAMETERIPROC glad_glTexParameteri = NULL;
+PFNGLGENERATEMIPMAPPROC glad_glGenerateMipmap = NULL;
 
 int GLAD_GL_compute_shader_available = 0;
 
@@ -147,6 +154,13 @@ int gladLoadGLLoader(GLADloadproc load) {
     glad_glDrawArrays = (PFNGLDRAWARRAYSPROC)get_proc("glDrawArrays");
     glad_glReadPixels = (PFNGLREADPIXELSPROC)get_proc("glReadPixels");
     glad_glPixelStorei = (PFNGLPIXELSTOREIPROC)get_proc("glPixelStorei");
+    glad_glGenTextures = (PFNGLGENTEXTURESPROC)get_proc("glGenTextures");
+    glad_glDeleteTextures = (PFNGLDELETETEXTURESPROC)get_proc("glDeleteTextures");
+    glad_glBindTexture = (PFNGLBINDTEXTUREPROC)get_proc("glBindTexture");
+    glad_glActiveTexture = (PFNGLACTIVETEXTUREPROC)get_proc("glActiveTexture");
+    glad_glTexImage2D = (PFNGLTEXIMAGE2DPROC)get_proc("glTexImage2D");
+    glad_glTexParameteri = (PFNGLTEXPARAMETERIPROC)get_proc("glTexParameteri");
+    glad_glGenerateMipmap = (PFNGLGENERATEMIPMAPPROC)get_proc("glGenerateMipmap");
 
     // Real check, not assumed: compute capability is only reported
     // available if every function this wave's GPU solver actually calls

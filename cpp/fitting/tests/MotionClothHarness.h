@@ -8,8 +8,10 @@
 #include "fitting/AvatarGarments.h"
 #include "fitting/BodyColliderSetup.h"
 #include "GateMargins.h"
+#include "MotionClearanceReport.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <string>
@@ -47,6 +49,9 @@ struct MotionClothResult {
     // penetrating particles at the worst penetrating-count frame. -1 if not applicable.
     int worstP95Panel = -1;
     int worstPenetratingSegment = -1;
+    // Supplementary geometric clearance (MotionClearanceReport.h), reporting only: measured only when requested, never
+    // part of within() or of any gate.
+    ClearanceSummary clearance;
     bool within(const Limits& l) const {
         return worstFraction <= l.fraction && worstDepth <= l.depth && worstGap <= l.seamGap && worstP95 <= l.stretchP95;
     }
@@ -61,6 +66,9 @@ struct RunOptions {
     bool poseCorrectives = true;   // SMPL pose blend shapes (false reproduces the pre-corrective plain-LBS body)
     // Optional garment-specific per-frame measurement, called after every step (empty: no effect on the run).
     std::function<void(const GarmentSimulation&, const DeformableBodyCollider&, const MotionController&, float)> onFrame;
+    // Supplementary clearance report level (MotionClearanceReport.h): -1 = the CLO3D_CLEARANCE_REPORT environment variable
+    // (unset: off), 0 = off, 1 = discrete per frame, 2 = + swept per substep, 3 = + per-frame lines. Reporting only.
+    int clearanceReport = -1;
 };
 
 // Fitted-state stretch (MotionClothResult::worstFitP95): 95th percentile over the distance constraints of
@@ -166,6 +174,11 @@ inline MotionClothResult run(const CharacterAsset& body, const GarmentSimulation
     motion.setPlaying(true);
     const float dt = 1.0f / 60.0f;
     const int frames = static_cast<int>((clip.clip.durationSeconds() + opt.crossfadeSeconds) / dt);
+    const bool penetrationTrace = std::getenv("CLO3D_PENETRATION_TRACE") != nullptr;
+    size_t traceCountedMin = static_cast<size_t>(-1), traceCountedMax = 0, traceNotFoundMax = 0;
+    // Supplementary clearance report (off unless requested; read-only observer, MotionClearanceReport.h).
+    ClearanceMonitor clearanceMonitor;
+    clearanceMonitor.begin(body, sim, collider, clearanceReportLevel(opt.clearanceReport), fitted.settings().thickness, clip.name);
     double ms = 0;
     for (int f = 0; f < frames; ++f) {
         motion.advance(dt);
@@ -200,13 +213,17 @@ inline MotionClothResult run(const CharacterAsset& body, const GarmentSimulation
         double sumSq = 0.0, sumDepth = 0.0;
         float depth = 0.0f, shoulderDepth = 0.0f;
         std::map<int, int> insideBySegment;
+        size_t traceNotFound = 0, tracePinned = 0;   // penetration trace only (CLO3D_PENETRATION_TRACE)
+        std::vector<std::pair<size_t, float>> traceInside;
         for (size_t i = 0; i < P.size(); ++i) {
-            if (w[i] <= 0.0f) continue;
+            if (w[i] <= 0.0f) { ++tracePinned; continue; }
             if (!std::isfinite(P[i].x) || !std::isfinite(P[i].y) || !std::isfinite(P[i].z)) { r.finite = false; ++r.nonFiniteParticles; continue; }
             ++counted;
             const BodyContact c = collider.closest(P[i]);
+            if (!c.found) ++traceNotFound;
             if (!c.found || c.signedDistance >= 0.0f) continue;
             ++inside;
+            if (penetrationTrace) traceInside.emplace_back(i, -c.signedDistance);
             depth = std::max(depth, -c.signedDistance);
             sumSq += double(c.signedDistance) * c.signedDistance;
             sumDepth -= double(c.signedDistance);
@@ -218,6 +235,24 @@ inline MotionClothResult run(const CharacterAsset& body, const GarmentSimulation
             }
         }
         r.particles = counted;
+        if (penetrationTrace) {
+            // Diagnostic only (environment variable CLO3D_PENETRATION_TRACE set): verifies the penetration fraction's
+            // population every frame and lists the penetrating particle ids at each new worst frame. No effect on the run.
+            traceCountedMin = std::min(traceCountedMin, counted);
+            traceCountedMax = std::max(traceCountedMax, counted);
+            traceNotFoundMax = std::max(traceNotFoundMax, traceNotFound);
+            const float frac = counted ? static_cast<float>(inside) / static_cast<float>(counted) : 0.0f;
+            if (inside > r.worstPenetrating || frac > r.worstFraction) {
+                std::printf("PENTRACE clip=\"%s\" frame=%d t=%.4f total=%zu pinned=%zu counted=%zu not_found=%zu inside=%zu fraction=%.6f ids=",
+                            clip.name.c_str(), f, t, P.size(), tracePinned, counted, traceNotFound, inside, frac);
+                for (size_t k = 0; k < traceInside.size(); ++k) {   // id:depth_mm@x_mm/y_mm/z_mm
+                    const Vec3& q = P[traceInside[k].first];
+                    std::printf("%s%zu:%.2f@%.3f/%.3f/%.3f", k ? "," : "", traceInside[k].first, traceInside[k].second * 1000.0f,
+                                q.x * 1000.0f, q.y * 1000.0f, q.z * 1000.0f);
+                }
+                std::printf("\n");
+            }
+        }
         if (inside > r.worstPenetrating) {
             r.worstPenetrating = inside; r.worstPenetratingTime = t;
             int best = 0;
@@ -233,7 +268,12 @@ inline MotionClothResult run(const CharacterAsset& body, const GarmentSimulation
         r.worstShoulderDepth = std::max(r.worstShoulderDepth, shoulderDepth);
         r.frames = f + 1;
         if (opt.onFrame) opt.onFrame(sim, collider, motion, t);
+        clearanceMonitor.frame(sim, f, t);
     }
+    r.clearance = clearanceMonitor.finish();
+    if (penetrationTrace)
+        std::printf("PENTRACE_SUMMARY clip=\"%s\" frames=%d counted_min=%zu counted_max=%zu not_found_max=%zu worst_inside=%zu worst_fraction=%.6f worst_t=%.4f\n",
+                    clip.name.c_str(), frames, traceCountedMin, traceCountedMax, traceNotFoundMax, r.worstPenetrating, r.worstFraction, r.worstPenetratingTime);
     r.finalPositions = sim.solver().positions;
     r.stepMs = ms / std::max(frames, 1);
     return r;
@@ -249,6 +289,7 @@ inline void printResult(const char* tag, const char* garment, const std::string&
                 r.worstGap * 1000.0f, r.worstGapTime, r.worstP95, r.worstMax, r.maxSpeed, r.maxCorrection * 1000.0f,
                 r.worstRmsDepth * 1000.0f, r.worstShoulderPenetrating, r.worstShoulderDepth * 1000.0f, r.stepMs, r.worstFitP95);
     std::fflush(stdout);
+    printClearance(tag, garment, clip, r.worstPenetrating, r.particles, r.worstFraction, r.clearance);   // only when measured
 }
 
 // Threshold-distance diagnostics (GateMargins.h) for a Limits{} row. `waiveStretch` / `waiveFraction`: the row's

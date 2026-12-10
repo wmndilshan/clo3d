@@ -3,6 +3,7 @@
 #include <imgui.h>
 #include <glad/glad.h>
 #include "cpp/rendering/RenderPipeline.h"
+#include "cpp/rendering/FabricTextureCache.h"
 #include "cpp/scene/Camera.h"
 #include "SimulationSession.h"
 #include "FootwearSession.h"
@@ -30,6 +31,7 @@ struct ViewportOptions {
     bool showPetticoat = true;    // layer inspection: hide the saree to see the petticoat (and the tuck on it)
     bool showSaree = true;
     bool collisionDiagnostics = false;
+    Vec3 background{0.075f, 0.085f, 0.105f};   // scene background (document scene settings when a pattern project is open)
     bool foldShading = true;        // white-fabric fold cavity shading (school uniform frock)   // under-blouse classification overlay (off in ordinary rendering)
 };
 
@@ -77,7 +79,7 @@ public:
         glEnable(GL_SCISSOR_TEST);
         glScissor(x, framebufferHeight - y - h, w, h);
         glViewport(x, framebufferHeight - y - h, w, h);
-        glClearColor(kBackground.x, kBackground.y, kBackground.z, 1.0f);
+        glClearColor(opt.background.x, opt.background.y, opt.background.z, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glEnable(GL_DEPTH_TEST);
         if (glDepthFunc) glDepthFunc(GL_LESS);
@@ -169,6 +171,21 @@ public:
                     }
                     if (opt.showAttachments) drawMarkers(session, frame, cloth);
                     if (opt.collisionDiagnostics) drawCollisionDiagnostic(session, frame, cloth);
+                } else if (session.isDocumentGarment() && !session.patternRenderGroups().empty()) {
+                    // Document garment (pattern, outfit, library style): each (garment, fabric) group with its fabric's
+                    // VISUAL material and optional texture (render-only; slots 40..99).
+                    int slot = kPatternSlot0;
+                    for (const auto& g : session.patternRenderGroups()) {
+                        if (slot >= kPatternSlotEnd) break;
+                        RenderFrame pf = frame;
+                        pf.fabricMaterial = g.material;
+                        pf.fabricMaterial.textureId = 0;
+                        if (!g.texturePath.empty()) {
+                            const FabricTextureCache::Entry& te = textures_.get(g.texturePath);
+                            if (te.ok) pf.fabricMaterial.textureId = te.id;
+                        }
+                        pipeline_.drawMesh(slot++, pf, cloth.vertices, cloth.uvs, g.indices, &cloth.normals, opt.wireframe);
+                    }
                 } else if (session.isSchoolUniform()) {
                     // White frock: estimated cotton, colour / roughness / weave scale from the uniform style, fold cavity
                     // shading on (WHITE_FABRIC_RENDERING.md); tie: its own colour, roughness and stripe / check pattern.
@@ -224,6 +241,8 @@ private:
     static constexpr int kPetticoatSlot = 4;
     static constexpr int kAccessorySlot = 5;
     static constexpr int kTieSlot = 6;
+    static constexpr int kPatternSlot0 = 40;   // 40..99: document garment (pattern / outfit) fabric groups
+    static constexpr int kPatternSlotEnd = 100;
     static constexpr int kMarkerSlot = 20;
     static constexpr int kDiagSlot = 30;   // 30..33: collision diagnostic overlay
     static constexpr int kInspectSlot = 21;
@@ -296,6 +315,11 @@ private:
     static constexpr int kBodySlot = 1;
     static constexpr int kGarmentSlot = 2;
     RenderPipeline pipeline_;
+    FabricTextureCache textures_;   // fabric textures by resolved path (GL thread)
+public:
+    // Load status of the fabric textures drawn so far (for the UI: missing / invalid files are shown, never fatal).
+    const FabricTextureCache& fabricTextures() const { return textures_; }
+private:
     FootwearRenderer footwearRenderer_;
     const FootwearSession* footwear_ = nullptr;
     AccessoriesRenderer accessoriesRenderer_;
