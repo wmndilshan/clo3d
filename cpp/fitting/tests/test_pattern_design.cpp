@@ -164,7 +164,7 @@ int main() {
     // 6. Construction.
     AvatarGarment g;
     {
-        const ValidationResult br = buildGarment(d, body.landmarks, J, g);
+        const doc::ValidationResult br = buildGarment(d, body.landmarks, J, g);
         if (!br.valid) {
             std::printf("BUILD_FAILED %s: %s\n", br.errorCode.c_str(), br.errorMessage.c_str());
             for (const auto& p : d.pattern.pieces) {
@@ -180,7 +180,7 @@ int main() {
             GarmentDocument t;
             createPatternDocument("aline_skirt", body.landmarks, t);
             AvatarGarment gt;
-            const ValidationResult tr = buildGarment(t, body.landmarks, J, gt);
+            const doc::ValidationResult tr = buildGarment(t, body.landmarks, J, gt);
             std::printf("  fresh template build: %s %s\n", tr.valid ? "ok" : tr.errorCode.c_str(), tr.errorMessage.c_str());
         }
         CLO3D_CHECK(br.valid);

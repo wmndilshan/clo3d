@@ -77,6 +77,18 @@ class TestDesignChanges(unittest.TestCase):
         out, engine = _run(step, scene, approved=True)
         self.assertFalse(engine.calls[-1][1].get("dry_run"))
 
+    def test_approval_applies_what_was_shown(self):
+        def ask(ease):
+            return [{"tool": "change_garment", "params": {"changes": {"waist_ease": ease}}}]
+        def applied(engine):
+            return engine.calls[-1][1]["commands"][0]["design"]["waist_ease"]
+        scene = {"document_path": "b.clo3d.json", "document_id": "d", "document_revision": 3, "design": _TROUSERS}
+        _run(ask(0.10), scene)
+        self.assertEqual(applied(_run(ask(0.20), scene, approved=True)[1]), 0.10)   # the model answers differently the second time
+        self.assertEqual(applied(_run(ask(0.20), scene, approved=True)[1]), 0.20)   # an approval is used once
+        _run(ask(0.10), scene)
+        self.assertEqual(applied(_run(ask(0.20), {**scene, "document_revision": 4}, approved=True)[1]), 0.20)   # the document changed since: planned anew
+
     def test_a_wrong_call_changes_nothing(self):
         for changes in ({}, {"neckline": "v"}, {"pockets": True}):
             out, engine = _run([{"tool": "change_garment", "params": {"changes": changes}}], {"design": _TROUSERS}, approved=True)

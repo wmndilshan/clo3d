@@ -102,7 +102,7 @@ int main() {
         json bad = toJson(o);
         bad["schemaVersion"] = 3;
         GarmentDocument x;
-        const ValidationResult vr = fromJson(bad, x);
+        const doc::ValidationResult vr = fromJson(bad, x);
         CLO3D_CHECK(!vr.valid && vr.errorCode == "UNSUPPORTED_SCHEMA");
     }
 
@@ -185,7 +185,7 @@ int main() {
         const json good = toJson(o);
         GarmentDocument x;
         auto rejects = [&](json j, const char* code) {
-            const ValidationResult v = fromJson(j, x);
+            const doc::ValidationResult v = fromJson(j, x);
             if (v.valid || v.errorCode != code) std::printf("  expected %s, got %s (%s)\n", code, v.errorCode.c_str(), v.errorMessage.c_str());
             return !v.valid && v.errorCode == code;
         };

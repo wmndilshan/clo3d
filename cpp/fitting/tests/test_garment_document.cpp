@@ -60,7 +60,7 @@ int main() {
 
         // Dry run preview does not mutate revision or field
         ParameterDelta delta{};
-        ValidationResult dr = setParameter(d, "inseam", 0.16, true, "agent", "unit_test", &delta);
+        doc::ValidationResult dr = setParameter(d, "inseam", 0.16, true, "agent", "unit_test", &delta);
         CHECK(dr.valid);
         CHECK(d.revision == 1);
         CHECK(std::fabs(d.boxerBriefsStyle.trouser.inseam - BoxerBriefsStyle::boxerBriefs().trouser.inseam) < 1e-6f);
@@ -68,24 +68,24 @@ int main() {
 
         // Out-of-range rejected strictly (no silent clamping)
         const float origWaistEase = d.boxerBriefsStyle.trouser.waistEase;
-        ValidationResult oob = setParameter(d, "waistEase", 0.99, false);
+        doc::ValidationResult oob = setParameter(d, "waistEase", 0.99, false);
         CHECK(!oob.valid);
         CHECK(oob.errorCode == "OUT_OF_RANGE");
         CHECK(d.revision == 1);
         CHECK(std::fabs(d.boxerBriefsStyle.trouser.waistEase - origWaistEase) < 1e-7f);
 
         // NaN rejected
-        ValidationResult nanRes = setParameter(d, "waistEase", std::numeric_limits<double>::quiet_NaN(), false);
+        doc::ValidationResult nanRes = setParameter(d, "waistEase", std::numeric_limits<double>::quiet_NaN(), false);
         CHECK(!nanRes.valid);
         CHECK(d.revision == 1);
 
         // Wrong type rejected
-        ValidationResult typeRes = setParameter(d, "waistEase", "very_tight", false);
+        doc::ValidationResult typeRes = setParameter(d, "waistEase", "very_tight", false);
         CHECK(!typeRes.valid);
         CHECK(typeRes.errorCode == "INVALID_TYPE");
 
         // Protected 8mm collisionOffsetM rejected
-        ValidationResult collRes = setParameter(d, "collisionOffsetM", 0.002, false);
+        doc::ValidationResult collRes = setParameter(d, "collisionOffsetM", 0.002, false);
         CHECK(!collRes.valid);
         CHECK(d.revision == 1);
 
@@ -93,7 +93,7 @@ int main() {
         GarmentDocument badMat = d;
         badMat.material.provenanceStatus = MaterialProvenanceStatus::PhysicalDataVerified;
         badMat.material.verifiedDatasetPath = (tempDir / "missing_dataset.csv").string();
-        ValidationResult matRes = validate(badMat);
+        doc::ValidationResult matRes = validate(badMat);
         CHECK(!matRes.valid);
         CHECK(matRes.errorCode == "UNVERIFIED_MATERIAL");
 
@@ -101,7 +101,7 @@ int main() {
         nlohmann::json badJson = toJson(d);
         badJson["schemaVersion"] = 99;
         GarmentDocument parsed;
-        ValidationResult svRes = fromJson(badJson, parsed);
+        doc::ValidationResult svRes = fromJson(badJson, parsed);
         CHECK(!svRes.valid);
         CHECK(svRes.errorCode == "UNSUPPORTED_SCHEMA");
 

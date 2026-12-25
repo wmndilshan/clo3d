@@ -273,7 +273,7 @@ int main() {
         nlohmann::json j = toJson(d);
         j["fabrics"][0]["visual"]["textureAsset"] = "../../secret.png";
         GarmentDocument back;
-        const ValidationResult r = fromJson(j, back);
+        const doc::ValidationResult r = fromJson(j, back);
         CLO3D_CHECK(!r.valid && r.errorCode == "INVALID_TEXTURE_REFERENCE");
     }
 

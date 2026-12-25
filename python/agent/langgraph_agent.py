@@ -13,6 +13,7 @@ Constructs and compiles an explicit LangGraph StateGraph with:
 """
 import asyncio
 import logging
+from copy import deepcopy
 from typing import Dict, Any, List, Optional, Callable, Awaitable, Tuple
 
 from langgraph.graph import StateGraph, START, END
@@ -168,6 +169,10 @@ DOCUMENT_DESIGN_TOOLS = {
 }
 
 
+# (workspace, session, user) -> (what the plan was made for, the plan), while its approval is asked for
+_awaiting_approval: Dict[Tuple[str, str, str], Tuple[Tuple[Any, ...], List[Any]]] = {}
+
+
 class LangGraphAgent:
     """
     Production-grade agent orchestrator powered by LangGraph.
@@ -286,6 +291,11 @@ class LangGraphAgent:
         from python.agent.design_changes import planner_view
         scene_snapshot, available_tools = planner_view(scene_snapshot, self._open_designs(state), list(self.tool_registry.list_tools().keys()))
 
+        # What the user approves is the plan they were shown. A language model asked again may answer with other numbers.
+        shown = _awaiting_approval.pop(self._approval_key(state), None)
+        if state.get("approved", False) and shown and shown[0] == self._approval_subject(state):
+            return {"raw_plan": shown[1], "should_retry": False, "status": "in_progress"}
+
         # If previous validation failed, include error hints in prompt for retry
         errors = state.get("errors", [])
         if errors and state.get("retry_count", 0) > 0:
@@ -317,6 +327,17 @@ class LangGraphAgent:
                 "error_code": "LLM_PROVIDER_ERROR",
                 "errors": [f"LLM planning failed: {str(e)}"],
             }
+
+    @staticmethod
+    def _approval_key(state: AgentGraphState) -> Tuple[str, str, str]:
+        return state.get("workspace_id", "ws_default"), state.get("session_id", "default_session"), state.get("user_id", "")
+
+    @staticmethod
+    def _approval_subject(state: AgentGraphState) -> Tuple[Any, ...]:
+        """The request and the document it is about: a plan is only taken up again for the same words and an unchanged document."""
+        snap = state.get("scene_snapshot") or {}
+        st = global_document_store.get(state.get("workspace_id", "ws_default"), state.get("session_id", "default_session"))
+        return (state.get("user_prompt", ""), snap.get("document_id"), snap.get("document_revision"), snap.get("document_path"), st.version if st else 0)
 
     @staticmethod
     def _open_designs(state: AgentGraphState) -> Dict[str, Dict[str, Any]]:
@@ -418,6 +439,11 @@ class LangGraphAgent:
                 "valid": True,
                 "category": category,
             })
+
+        if any(s.get("error_code") == "APPROVAL_REQUIRED" for s in validated_steps):
+            while len(_awaiting_approval) >= 256:   # forgotten questions of old sessions
+                _awaiting_approval.pop(next(iter(_awaiting_approval)))
+            _awaiting_approval[self._approval_key(state)] = (self._approval_subject(state), deepcopy(raw_plan))
 
         # Bounded retry bookkeeping
         retry_count = state.get("retry_count", 0)
