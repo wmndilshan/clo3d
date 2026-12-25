@@ -773,6 +773,19 @@ public:
     // lightly in contact can slide and cloth pressed on the body sticks.
     bool coulomb = false;
     const std::vector<uint8_t> *coulombPer = nullptr; // or per particle
+    // Coulomb friction against the cloth's tension (phase 19, opt-in; null:
+    // off). The solver satisfies stretch by displacement, so after it friction
+    // would hold cloth however hard it pulls. With `pull` (N, the elastic force
+    // on each particle from its true stiffness) a particle is held only as far
+    // as fr * N reaches: N is the pull towards the body plus the contact's own
+    // force (inertia[i] * correction, at most pressure[i]).
+    const std::vector<Vec3> *pull = nullptr;
+    const std::vector<float> *inertia = nullptr;  // mass / substep^2, N/m
+    const std::vector<float> *pressure = nullptr; // N
+    // Cloth squeezed between two parts of the body, an arm against the trunk
+    // (phase 19, opt-in): where both offsets do not fit, it rests halfway
+    // instead of being pushed off one skin into the other.
+    bool halfway = false;
   };
 
   // Optional arm-side rule for cloth that hangs between the arms and the torso
@@ -942,7 +955,16 @@ public:
                       (cache->coulombPer && i < cache->coulombPer->size() &&
                        (*cache->coulombPer)[i]))) {
           const float slip = glm::length(relative);
-          const float held = std::min(slip, fr * magnitude);
+          float held = std::min(slip, fr * magnitude);
+          if (cache->pull) {
+            const Vec3 &f = (*cache->pull)[i];
+            const float in = -glm::dot(f, c.normal);
+            const float along = glm::length(f + c.normal * in);
+            const float grip =
+                fr * (std::max(in, 0.0f) + std::min((*cache->inertia)[i] * magnitude, (*cache->pressure)[i]));
+            if (along > grip)
+              held *= grip / along;
+          }
           if (slip > 1e-12f)
             p -= relative * (held / slip);
           s.sumFriction += held;
@@ -971,6 +993,12 @@ public:
           p = h.point + dir * thickness;
           ++s.creaseIterations;
         }
+      }
+      if (cache && cache->halfway) {
+        const BodyContact o = closestFiltered(p, searchRadius, -1, c.triangle);
+        if (o.found && o.signedDistance < thickness * 0.98f &&
+            glm::dot(o.normal, c.normal) < -0.3f)
+          p += o.normal * (0.5f * (thickness - o.signedDistance));
       }
       s.corrected++;
       s.maxCorrection = std::max(s.maxCorrection, magnitude);

@@ -607,7 +607,7 @@ int main(int argc, char** argv) {
                              {"moved", p.poseTransfer.moved}, {"settled", p.settledBeforeFinalFit}});
         json fabrics = json::array();
         for (const auto& fe : d.fabrics)
-            fabrics.push_back({{"id", fe.id}, {"name", fe.name}, {"texture", fe.visual.textureAsset}, {"scale", fe.visual.textureScaleM},
+            fabrics.push_back({{"id", fe.id}, {"name", fe.name}, {"texture", fe.visual.textureAsset}, {"origin", clo3d::ui::fabricOrigin(fe.physical)}, {"scale", fe.visual.textureScaleM},
                                {"rotation", fe.visual.textureRotationDeg}});
         const auto& pw = appShell.patternWorkspace();
         const auto& f = simulation.fitReport();

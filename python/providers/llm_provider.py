@@ -310,6 +310,9 @@ def _build_planning_system_prompt(available_tools: Optional[List[str]]) -> str:
         "template documents.\n"
         "6. Leave out every property the user's words do not decide; the program then chooses ease, darts and openings for the body and the cloth. "
         "If the user speaks of moving, sitting, walking or squatting, set params.motion_clips.\n"
+        "7. If the scene has a 'design' or 'designs' and the user wants that garment different, or complains about one place of it (too tight, too long, digs in), "
+        "answer with ONE change_garment call: only the properties that change, with new values worked out from the current ones (room: ease up by about 0.05; "
+        "length: metres). improve_garment_fit is for a general request to check or improve the fit.\n"
     )
 
 

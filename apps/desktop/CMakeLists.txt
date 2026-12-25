@@ -110,6 +110,12 @@ if(BUILD_TESTING)
     add_test(NAME desktop_design_garment_ui
              COMMAND clo3d_desktop --project ui_fixtures/texture_pattern.clo3d.json --ui-script ${CMAKE_CURRENT_SOURCE_DIR}/tests/ui/design_garment.json
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    # A laboratory record for a fabric: loaded, shown with the source of every value, compared, removed (phase 19).
+    file(COPY ${CMAKE_SOURCE_DIR}/data/fabrics/TRI_KES_COTTON_TWILL_79.json DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/ui_fixtures)
+    add_test(NAME desktop_measured_fabric_ui
+             COMMAND clo3d_desktop --project ui_fixtures/texture_pattern.clo3d.json --ui-script ${CMAKE_CURRENT_SOURCE_DIR}/tests/ui/measured_fabric.json
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(desktop_measured_fabric_ui PROPERTIES TIMEOUT 1200 FAIL_REGULAR_EXPRESSION "UI_SCRIPT FAILED" LABELS outfit_ui)
     set_tests_properties(desktop_design_garment_ui PROPERTIES TIMEOUT 1200 FAIL_REGULAR_EXPRESSION "UI_SCRIPT FAILED" LABELS outfit_ui)
     set_tests_properties(desktop_texture_preview_ui PROPERTIES TIMEOUT 1200 FAIL_REGULAR_EXPRESSION "UI_SCRIPT FAILED" LABELS outfit_ui)
 endif()

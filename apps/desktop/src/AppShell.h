@@ -257,6 +257,7 @@ private:
     int objectTab_ = 0;
     std::string selectedFabric_;
     std::string selectedInstance_;
+    MeasuredFabricSection measuredFabric_;
     float fabricColorEdit_[3] = {0.5f, 0.5f, 0.5f};
     float fabricRoughEdit_ = 0.85f;
     std::string fabricEditFor_;

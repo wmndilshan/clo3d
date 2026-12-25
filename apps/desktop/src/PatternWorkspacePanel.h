@@ -11,6 +11,7 @@
 //   "Build & Fit" rebuilds it through doc::buildGarment -> SewnGarmentBuilder -> fit, exactly as the engine does.
 #include "SimulationSession.h"
 #include "GarmentWorkUi.h"
+#include "MeasuredFabricUi.h"
 #include "DesignForm.h"
 #include "cpp/rendering/FabricTextureCache.h"
 #include <imgui.h>
@@ -54,6 +55,7 @@ private:
     bool dragVertex_ = false, dragPiece_ = false;
     // 2D fabric texture preview (phase 13; visual only, never part of the document or the simulation).
     bool texturePreview_ = true;
+    MeasuredFabricSection measured_;
     FabricTextureCache previewTextures_;   // GL thread (the panel renders on it)
     int texturedPieces_ = 0;
     std::array<float, 4> texturedRect_{};
@@ -282,7 +284,7 @@ private:
         }
 
         if (ImGui::CollapsingHeader("Fabric library", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::TextDisabled("Appearance is render-only; the physical preset is an ESTIMATE (not calibrated).");
+            ImGui::TextDisabled("Appearance is render-only; a physical preset is an ESTIMATE (not calibrated).");
             for (const auto& f : d.fabrics) {
                 ImGui::ColorButton(("##sw" + f.id).c_str(), ImVec4(f.visual.color.x, f.visual.color.y, f.visual.color.z, 1.0f), 0, ImVec2(16, 16));
                 ImGui::SameLine();
@@ -306,6 +308,12 @@ private:
                 // shown on the 2D canvas (preview) and in 3D. Relative paths resolve against the project file's folder.
                 const doc::FabricEntry* sf = nullptr;
                 for (const auto& f : d.fabrics) if (f.id == selFabric_) sf = &f;
+                if (sf && ImGui::TreeNode("Measured properties")) {
+                    measured_.render(*sf, [&](const nlohmann::json& cmd) { run(s, cmd, status); });
+                    ImGui::TreePop();
+                    sf = nullptr;   // the command may have replaced the library
+                    for (const auto& f : d.fabrics) if (f.id == selFabric_) sf = &f;
+                }
                 if (sf && (texFor_ != sf->id || texRev_ != d.revision)) {
                     std::snprintf(texRef_, sizeof texRef_, "%s", sf->visual.textureAsset.c_str());
                     texScale_ = sf->visual.textureScaleM;
@@ -337,14 +345,7 @@ private:
                 run(s, {{"op", "create_fabric"}, {"name", std::string(fabName_)}, {"physicalPreset", presetIds()[fabPreset_]}, {"color", {fabColor_[0], fabColor_[1], fabColor_[2]}}}, status);
         }
 
-        if (ImGui::CollapsingHeader("Seams and friction")) {
-            std::string m;
-            bool pressed = d.simulation.pressedSeams, friction = d.simulation.contactFriction;
-            if (ImGui::Checkbox("Pressed seams", &pressed)) { s.applyDocumentParameter("pressedSeams", pressed, m); status = m; }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Seams resist folding like two layers of the cloth instead of turning like a hinge.");
-            if (ImGui::Checkbox("Contact friction", &friction)) { s.applyDocumentParameter("contactFriction", friction, m); status = m; }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cloth slides on the skin as far as its pressure lets it. The friction value of each cloth is an estimate.");
-        }
+        clothSettings(s, status);
         if (ImGui::CollapsingHeader("Scene and render")) {
             for (int k = 0; k < 5; ++k) if (d.scene.camera == cameras()[k]) camera_ = k;
             ImGui::Combo("Camera", &camera_, cameras(), 5);

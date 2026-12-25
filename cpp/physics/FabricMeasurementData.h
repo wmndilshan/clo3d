@@ -113,6 +113,13 @@ struct ShearData {
     PhysicalQuantity hysteresis2HG;  // Shear hysteresis in N/m
 };
 
+// Friction against another surface (optional; "skin", "fabric", ...): a dimensionless coefficient.
+struct FrictionData {
+    std::string against;
+    std::string testMethod;
+    float coefficient = 0.0f;
+};
+
 struct EnvironmentalConditions {
     float temperature_C = 20.0f;
     float relativeHumidityPct = 65.0f;
@@ -154,6 +161,7 @@ struct FabricSpecimenRecord {
     std::vector<DirectionalTensileData> tensile;
     std::vector<DirectionalBendingData> bending;
     ShearData shear;
+    std::vector<FrictionData> friction;
     ProvenanceData provenance;
 
     // Classification helpers
@@ -261,6 +269,16 @@ public:
                 }
             }
         }
+
+        // Shear and friction (optional)
+        if (!record.shear.shearRigidity.unit.empty()) {
+            float g = 0.0f;
+            if (!UnitConverter::toNPerM(record.shear.shearRigidity.value, record.shear.shearRigidity.unit, g) || !(g > 0.0f) || std::isinf(g))
+                addErr("ERR_INVALID_SHEAR_RIGIDITY", "Shear rigidity has an invalid unit or a non-positive value.");
+        }
+        for (const auto& f : record.friction)
+            if (f.against.empty() || !(f.coefficient > 0.0f) || f.coefficient > 3.0f)
+                addErr("ERR_INVALID_FRICTION", "A friction reading needs the surface it was measured against and a coefficient above 0 (at most 3).");
 
         // 7. Bending directional data validation
         for (const auto& b : record.bending) {
@@ -442,6 +460,24 @@ public:
             }
         }
 
+        // Shear and friction measurements (optional)
+        if (j.contains("shear_measurement") && j["shear_measurement"].is_object()) {
+            const auto& sj = j["shear_measurement"];
+            if (sj.contains("test_method") && sj["test_method"].is_string()) outRecord.shear.testMethod = sj["test_method"];
+            if (sj.contains("shear_rigidity") && sj["shear_rigidity"].is_object()) outRecord.shear.shearRigidity = parseQuantity(sj["shear_rigidity"]);
+            if (sj.contains("hysteresis_2HG") && sj["hysteresis_2HG"].is_object()) outRecord.shear.hysteresis2HG = parseQuantity(sj["hysteresis_2HG"]);
+        }
+        if (j.contains("friction_measurements") && j["friction_measurements"].is_array()) {
+            for (const auto& fj : j["friction_measurements"]) {
+                if (!fj.is_object()) continue;
+                FrictionData fd;
+                if (fj.contains("against") && fj["against"].is_string()) fd.against = fj["against"];
+                if (fj.contains("test_method") && fj["test_method"].is_string()) fd.testMethod = fj["test_method"];
+                if (fj.contains("coefficient") && fj["coefficient"].is_number()) fd.coefficient = fj["coefficient"].get<float>();
+                outRecord.friction.push_back(fd);
+            }
+        }
+
         outIssues = validate(outRecord);
         return outIssues.valid;
     }
@@ -538,6 +574,12 @@ public:
             bArr.push_back(bj);
         }
         j["bending_measurements"] = bArr;
+        if (!r.shear.shearRigidity.unit.empty()) {
+            j["shear_measurement"] = {{"test_method", r.shear.testMethod}, {"shear_rigidity", dumpQuantity(r.shear.shearRigidity)}};
+            if (!r.shear.hysteresis2HG.unit.empty()) j["shear_measurement"]["hysteresis_2HG"] = dumpQuantity(r.shear.hysteresis2HG);
+        }
+        for (const auto& f : r.friction)
+            j["friction_measurements"].push_back({{"against", f.against}, {"test_method", f.testMethod}, {"coefficient", f.coefficient}});
 
         return j;
     }

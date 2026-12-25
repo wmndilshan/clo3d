@@ -266,7 +266,7 @@ bool handleAnalysis(const nlohmann::json& root, const std::string& name, const n
         "engine_capabilities", "list_simulation_garments", "fit_garment", "analyze_garment_motion", "document_create", "document_load",
         "document_save", "document_validate", "document_list_parameters", "document_update_parameter", "document_compare", "document_fit",
         "document_analyze_motion", "document_apply_command", "document_pattern_view", "garment_library", "document_outfit_view",
-        "document_wrap_outfit", "document_undo", "document_outfit_plan"};
+        "document_wrap_outfit", "document_undo", "document_outfit_plan", "fabric_records", "fabric_measurement_check"};
     if (!ops.count(name)) return false;
     const bool stream = root.value("stream", false);
     auto fail = [&](const std::string& msg, const std::string& code, const nlohmann::json& data = nlohmann::json::object()) {
@@ -286,11 +286,47 @@ bool handleAnalysis(const nlohmann::json& root, const std::string& name, const n
                          {"operations", {"list_simulation_garments", "fit_garment", "analyze_garment_motion", "document_create", "document_load",
                                          "document_save", "document_validate", "document_list_parameters", "document_update_parameter",
                                          "document_compare", "document_fit", "document_analyze_motion", "document_apply_command", "document_pattern_view",
-                                         "garment_library", "document_outfit_view", "document_wrap_outfit", "document_undo", "document_outfit_plan"}},
+                                         "garment_library", "document_outfit_view", "document_wrap_outfit", "document_undo", "document_outfit_plan", "fabric_records", "fabric_measurement_check"}},
                          {"garments", garments}, {"document_garments", doc::supportedGarmentKinds()},
                          {"design_commands", doc::designCommandOps()}, {"pattern_templates", {"aline_skirt", "blank"}},
                          {"document_schema_version", doc::kCurrentSchemaVersion}, {"outfit_max_garments", doc::kMaxOutfitInstances},
                          {"qualities", {"accurate", "interactive"}}, {"clearance_levels", {0, 1, 2}}, {"provenance", provenance()}}));
+        return true;
+    }
+    if (name == "fabric_records") {
+        nlohmann::json list = nlohmann::json::array();
+        for (const auto& r : clo3d::measured::library()) list.push_back({{"id", r.id}, {"name", r.name}, {"construction", r.construction}, {"data_origin", r.origin}});
+        emit(stream, ok({{"records", list}, {"provenance", provenance()}}));
+        return true;
+    }
+    // A laboratory record: what the solver takes from it, what stays an estimate, and simulated strip tests beside its readings.
+    if (name == "fabric_measurement_check") {
+        using namespace clo3d;
+        nlohmann::json given = params.value("record", nlohmann::json());
+        if (params.contains("record_id") && params["record_id"].is_string()) {
+            std::string error;
+            given = measured::libraryRecord(params["record_id"].get<std::string>(), error);
+            if (!error.empty()) return fail(error, "NOT_FOUND");
+        }
+        if (given.is_null() && params.contains("path") && params["path"].is_string()) {
+            std::ifstream in(params["path"].get<std::string>(), std::ios::binary);
+            if (!in) return fail("cannot read " + params["path"].get<std::string>(), "IO_ERROR");
+            given = nlohmann::json::parse(in, nullptr, false);
+        }
+        if (!given.is_object()) return fail("give a fabric measurement 'record' (JSON object) or the 'path' of one", "INVALID_ARGUMENTS");
+        FabricPresetId pid{};
+        if (!doc::parseFabricPresetId(params.value("preset", std::string("woven_blouse")), pid)) return fail("unknown physical preset", "INVALID_MATERIAL");
+        FabricSpecimenRecord record;
+        clo3d::ValidationResult issues;
+        if (!FabricMeasurementParser::parseJSON(given.dump(), record, issues)) {
+            nlohmann::json list = nlohmann::json::array();
+            for (const auto& i : issues.issues) list.push_back({{"code", i.code}, {"message", i.message}});
+            return fail(issues.issues.empty() ? "unreadable record" : issues.issues.front().message, "INVALID_MEASUREMENT", {{"issues", list}});
+        }
+        const measured::Fabric f = measured::resolve(record, FabricPresets::get(pid));
+        emit(stream, ok({{"specimen_id", record.specimenId}, {"data_origin", record.provenance.dataOrigin}, {"can_claim_validation", record.canClaimPhysicalValidation()},
+                         {"audit_reason", record.provenance.auditReason}, {"properties", measured::propertiesJson(f)}, {"warnings", f.warnings},
+                         {"check", measured::check(record, f)}, {"record", FabricMeasurementParser::serializeToJSON(record)}, {"provenance", provenance()}}));
         return true;
     }
     if (name == "list_simulation_garments") {

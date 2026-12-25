@@ -40,6 +40,8 @@ struct Finding {
     Vec3 at{0.0f};
     std::string property;      // design property (GarmentComposer.h) that acts on it, if there is one
     int direction = 0;         // +1: increase it, -1: decrease it
+    std::string choice;        // for a property that is a choice: the value to try
+    std::vector<std::pair<std::string, int>> alternatives;   // further properties that act on it, in the order to try them
 };
 
 struct PieceMeasure {
@@ -185,6 +187,17 @@ inline Report inspectFit(const GarmentSimulation& sim, const DeformableBodyColli
         const std::string property = girth ? easeProperty(regionAt(at)) : torso(regionAt(at)) ? "torso_ease" : "";
         add(m.stretchP95 > lv.stretchMajor, "STRETCHED", m.name, at, m.stretchP95,
             m.name + " is stretched " + pct(m.stretchP95) + " (95th percentile), mostly " + (girth ? "around the body" : "along its length"), property, property.empty() ? 0 : 1);
+        if (!girth) {   // length is missing where the body curves: over the bust, over the seat
+            Finding& f = r.findings.back();
+            const int at2 = regionAt(at);
+            const bool chest = at2 == kSpine2 || at2 == kSpine3 || at2 == kLeftCollar || at2 == kRightCollar;
+            if (chest && m.name.find("Front") != std::string::npos) {
+                if (!property.empty()) f.alternatives.push_back({property, 1});
+                f.property = "bust_dart";
+                f.choice = "side";
+                f.direction = 0;
+            } else if (m.name.find("Leg") != std::string::npos && (at2 == kPelvis || at2 == kLeftHip || at2 == kRightHip)) f.alternatives.push_back({"seat_rise", 1});
+        }
     }
 
     // ---- seams ------------------------------------------------------------------------------------------------------------
@@ -276,6 +289,8 @@ inline nlohmann::json toJson(const Report& r) {
     for (const auto& x : r.findings) {
         f.push_back({{"severity", x.severity}, {"code", x.code}, {"piece", x.piece}, {"where", x.where}, {"message", x.message}, {"value", x.value}, {"at", {x.at.x, x.at.y, x.at.z}}});
         if (!x.property.empty()) f.back()["adjust"] = {{"property", x.property}, {"direction", x.direction}};
+        if (!x.choice.empty()) f.back()["adjust"]["choice"] = x.choice;
+        for (const auto& [property, direction] : x.alternatives) f.back()["alternatives"].push_back({{"property", property}, {"direction", direction}});
     }
     for (const auto& x : r.pieces)
         p.push_back({{"name", x.name}, {"triangles", x.triangles}, {"through_body", x.throughBody}, {"through_cloth", x.throughCloth}, {"stretch_p95", x.stretchP95},

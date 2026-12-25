@@ -64,6 +64,9 @@ struct ClothCollisionConfig {
     // Contact-aware mode (all off by default = the original behaviour):
     ContactSolve contactSolve = ContactSolve::Projection;   // for contacts solved inside the iterations
     float contactCompliance = 0.0f;           // XPBD contact compliance (m/N); 0 = hard
+    // Layer pairs also keep the outer cloth off the inner garment's own points, its edges included: without it the edge of a
+    // waistband can stand through the middle of a triangle of the top worn over it (phase 19).
+    bool layerInnerPoints = false;
     bool layerInIterations = false;           // layer-pair contacts detected per substep, solved in every iteration
     float selfFriction = 0.0f;                // position-based friction coefficient of self contacts (XPBD mode)
     bool contactBeforeStretch = false;        // solve the in-iteration contacts before the stretch constraints
@@ -376,7 +379,11 @@ public:
         if (!ready() || h <= 0.0f) return st;
         const auto t0 = std::chrono::steady_clock::now();
         for (int pass = 0; pass < std::max(1, cfg_.passes); ++pass) {
+            // Stitches move as one here too when the inner points take part (phase 19); pushed one by one their seams open.
+            const bool together = cfg_.layerInnerPoints && !cfg_.layerPairs.empty() && !weldGroups_.empty();
+            if (together) { beforeP_ = P; beforeP0_ = P0; }
             for (const ClothLayerPair& lp : cfg_.layerPairs) layerPass(lp, P, P0, w, h, st, cfg_.layerInIterations);
+            if (together) moveWeldsTogether(P, P0, w);
             if (cfg_.selfInIterations) continue;
             if (weldGroups_.empty()) { for (uint8_t l : cfg_.selfLayers) selfPass(l, P, P0, w, st); continue; }
             beforeP_ = P; beforeP0_ = P0;
@@ -527,6 +534,50 @@ private:
             p = bestTarget;
             P0[i] = bestTarget - v * h;
             if (crossing) ++st.layerCrossings; else ++st.layerContacts;
+        }
+        if (cfg_.layerInnerPoints) innerPointPass(lp, P, P0, w, h, st);
+    }
+
+    // The other half of a layer contact: along the outward normal of every point of the inner garment, the outer cloth is at
+    // least the pair's thickness away. The outer triangle moves as a whole, like a particle of layerPass.
+    void innerPointPass(const ClothLayerPair& lp, std::vector<Vec3>& P, std::vector<Vec3>& P0, const std::vector<float>& w, float h, ClothCollisionStats& st) {
+        const float r = cfg_.queryRadius, th = lp.thickness;
+        hash_.begin(std::max(0.03f, 1.5f * r), layerTris_[lp.outer].size() * 8);
+        for (uint32_t t : layerTris_[lp.outer]) {
+            const Tri& tr = tris_[t];
+            hash_.insert(glm::min(glm::min(P[tr[0]], P[tr[1]]), P[tr[2]]), glm::max(glm::max(P[tr[0]], P[tr[1]]), P[tr[2]]), t);
+        }
+        hash_.finish();
+        stamp_.assign(tris_.size(), UINT32_MAX);
+        for (uint32_t i : layerVerts_[lp.inner]) {
+            const Vec3 n = vertexNormal_[i], from = P[i] - n * (cfg_.layerRecoveryDepth * r), to = P[i] + n * th;
+            cand_.clear();
+            hash_.forEachCell(glm::min(from, to), glm::max(from, to), [&](uint32_t t) { if (stamp_[t] != i) { stamp_[t] = i; cand_.push_back(t); } });
+            int bestT = -1;
+            float best = 1e9f, gap = 0.0f;
+            for (uint32_t t : cand_) {
+                const Tri& tr = tris_[t];
+                const float s = clothcollision::segmentTriangle(from, to, P[tr[0]], P[tr[1]], P[tr[2]]);
+                if (s < 0.0f) continue;
+                const float d = glm::dot(from + (to - from) * s - P[i], n);
+                if (std::abs(d) < best) { best = std::abs(d); gap = d; bestT = static_cast<int>(t); }
+            }
+            if (bestT < 0 || gap >= th) continue;
+            const Tri& tr = tris_[bestT];
+            const Vec3 b = clothcollision::closestOnTriangle(P[i] + n * gap, P[tr[0]], P[tr[1]], P[tr[2]]).bary;
+            float sum = 0.0f;
+            for (int k = 0; k < 3; ++k) if (w[tr[k]] > 0.0f) sum += b[k] * b[k];
+            if (sum < 0.05f) continue;   // the corner that would have to move is held
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t v = tr[k];
+                if (w[v] <= 0.0f || (v < layerExempt_.size() && layerExempt_[v])) continue;
+                Vec3 speed = (P[v] - P0[v]) / h;
+                const float vn = glm::dot(speed, n);
+                if (vn < 0.0f) speed -= n * (vn * b[k]);
+                P[v] += n * std::min((th - gap) * b[k] / sum, th - gap);
+                P0[v] = P[v] - speed * h;
+            }
+            ++st.layerContacts;
         }
     }
 

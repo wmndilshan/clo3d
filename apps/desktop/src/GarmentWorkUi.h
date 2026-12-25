@@ -3,6 +3,7 @@
 // and how far it is, which one the avatar wears meanwhile, and one control to stop. Shared by the 3D window, the studio tabs and the workspace panels.
 #include "SimulationSession.h"
 #include <imgui.h>
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -85,11 +86,34 @@ inline std::string fitFindings(const SimulationSession& s) {
         ImGui::PopStyleColor();
         const nlohmann::json& design = s.garmentDocument().pattern.design;   // only a jumpsuit has a torso length of its own
         const bool useful = f.property != "torso_ease" || (design.is_object() && design.value("type", std::string()) == "jumpsuit");
-        if (!f.property.empty() && useful) ImGui::TextDisabled("  try: %s %s", f.direction > 0 ? "more" : "less", [&] { std::string p = f.property; std::replace(p.begin(), p.end(), '_', ' '); return p; }().c_str());
+        if (!f.choice.empty()) ImGui::TextDisabled("  try: %s: %s", [&] { std::string p = f.property; std::replace(p.begin(), p.end(), '_', ' '); return p; }().c_str(), f.choice.c_str());
+        else if (!f.property.empty() && useful) ImGui::TextDisabled("  try: %s %s", f.direction > 0 ? "more" : "less", [&] { std::string p = f.property; std::replace(p.begin(), p.end(), '_', ' '); return p; }().c_str());
         ImGui::PopID();
     }
     ImGui::TextDisabled("Simulated on this avatar with estimated fabrics.");
     return clicked;
+}
+
+// How the cloth of the document is sewn and how it moves on the body. Shared by the pattern and the outfit panel.
+inline void clothSettings(SimulationSession& s, std::string& status) {
+    if (ImGui::CollapsingHeader("Seams and friction")) {
+        const doc::GarmentDocument& d = s.garmentDocument();
+        std::string m;
+        bool pressed = d.simulation.pressedSeams, friction = d.simulation.contactFriction;
+        if (ImGui::Checkbox("Pressed seams", &pressed)) { s.applyDocumentParameter("pressedSeams", pressed, m); status = m; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Seams resist folding like two layers of the cloth instead of turning like a hinge.");
+        if (ImGui::Checkbox("Contact friction", &friction)) { s.applyDocumentParameter("contactFriction", friction, m); status = m; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cloth slides on the skin as far as its pressure lets it. The friction value of each cloth is an estimate.");
+        if (d.garmentKind == "outfit") {   // a single garment has this one beside its mesh
+            bool self = d.simulation.selfCollision;
+            if (ImGui::Checkbox("Folds do not pass through each other", &self)) { s.applyDocumentParameter("selfCollision", self, m); status = m; }
+        }
+        bool joined = d.simulation.joinedSeams, moving = d.simulation.movingFit;
+        if (ImGui::Checkbox("Joined seams", &joined)) { s.applyDocumentParameter("joinedSeams", joined, m); status = m; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The two sides of a seam meet the body as one point, so seams neither open nor strain the cloth beside them.");
+        if (ImGui::Checkbox("Moves on the body", &moving)) { s.applyDocumentParameter("movingFit", moving, m); status = m; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cloth slips where it is pulled harder than friction can hold it, and a waist can slide down and tilt. Grip and contact pressure are estimates.");
+    }
 }
 
 }   // namespace clo3d::ui

@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from python.design.design_request import RANGES, applies, clamp, default_of
 
 _REPO = Path(__file__).resolve().parent.parent.parent
-_STEP = {"chest_ease": 0.03, "waist_ease": 0.03, "hip_ease": 0.03, "leg_ease": 0.04, "torso_ease": 0.02, "flare": 0.15}
+_STEP = {"chest_ease": 0.03, "waist_ease": 0.03, "hip_ease": 0.03, "leg_ease": 0.04, "torso_ease": 0.02, "flare": 0.15, "seat_rise": 0.02}
 _BETTER = 0.97          # a change is kept when the score falls by at least 3 %: less is within the fit's own scatter
 
 LIMITS = [
@@ -42,7 +42,8 @@ def choose_construction(design: Dict[str, Any], fixed: List[str]) -> Tuple[Dict[
             why.append(reason)
 
     if knit:
-        return d, ["Jersey stretches over the body, so the garment is cut without darts and without a zip."] if t in ("dress", "jumpsuit") else []
+        spared = [name for name, has in (("darts", d.get("darts") == "waist" or d.get("bust_dart") == "side"), ("a zip", d.get("closure", "none") != "none")) if not has]
+        return d, [f"Jersey stretches over the body, so the garment needs no {' and no '.join(x.replace('a zip', 'zip') for x in spared)}."] if t in ("dress", "jumpsuit") and spared else []
     gathered = float(d.get("gather", 1.0)) > 1.0
     if t in ("dress", "jumpsuit"):
         choose("closure", "zip_back", "Zip at the centre back: a woven waist does not stretch over the shoulders or the hips.")
@@ -125,7 +126,7 @@ class GarmentDesigner:
         if one:
             params["template"] = "blank"
         document = (await self.call("document_create", params, 120.0))["document"]
-        for flag in ("selfCollision", "pressedSeams", "contactFriction") if self_collision else ():
+        for flag in ("selfCollision", "pressedSeams", "contactFriction", "joinedSeams", "movingFit") if self_collision else ():
             document = (await self.call("document_update_parameter", {"document": document, "parameter": flag, "value": True, "build": False,
                                                                      "actor": self.actor, "source": "agent"}, 120.0))["document"]
         if one:
@@ -153,25 +154,33 @@ class GarmentDesigner:
         wanted: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
         blocked: List[str] = []
         for f in inspection.get("findings", []):
-            adjust = f.get("adjust")
-            if not adjust:
+            options = [a for a in [f.get("adjust"), *(f.get("alternatives") or [])] if a]
+            if not options:
                 continue
             inst = f.get("piece", "").split(":")[0] if "" not in designs else ""
             design = designs.get(inst)
             if design is None:
                 continue
-            prop = adjust["property"]
-            if prop == "leg_ease" and not applies(design, prop):   # the thigh region of a skirt
-                prop = "flare"
-            if not applies(design, prop) or (inst, prop) in tried:
-                continue
-            if prop in locked.get(inst, []):
-                blocked.append(f"{f['message']}. More {prop.replace('_', ' ')} would help, but the request fixed it.")
-                continue
-            wanted.setdefault((inst, prop), []).append({**f, "direction": adjust["direction"]})
+            for adjust in options:   # the first one that this garment has and that was not tried yet
+                prop = adjust["property"]
+                if prop == "leg_ease" and not applies(design, prop):   # the thigh region of a skirt
+                    prop = "flare"
+                if not applies(design, prop) or (inst, prop) in tried:
+                    continue
+                if prop == "bust_dart" and (design.get(prop) == adjust.get("choice") or (design.get(prop, "auto") == "auto" and design.get("fabric") != "cotton_jersey")):
+                    continue   # it has them already: woven cloth gets them where the bust needs the length
+                if prop in locked.get(inst, []):
+                    blocked.append(f"{f['message']}. " + ("Bust darts" if prop == "bust_dart" else f"More {prop.replace('_', ' ')}") + " would help, but the request fixed it.")
+                    continue
+                wanted.setdefault((inst, prop), []).append({**f, "direction": adjust["direction"], "choice": adjust.get("choice")})
+                break
         changed = deepcopy(designs)
         reasons = []
         for (inst, prop), found in wanted.items():
+            if found[0].get("choice"):
+                changed[inst][prop] = found[0]["choice"]
+                reasons.append(f"{(inst + ': ') if inst else ''}{prop.replace('_', ' ')}: {found[0]['choice']}, because {found[0]['message']}")
+                continue
             serious = any(f["severity"] == "major" for f in found)
             old = float(designs[inst].get(prop, default_of(designs[inst], prop)))
             new = clamp(prop, old + found[0]["direction"] * _STEP[prop] * (2.0 if serious else 1.0))
@@ -339,6 +348,8 @@ async def design_garment(engine: Any, params: Dict[str, Any], designs: List[Dict
     name = params.get("name") or " and ".join(garment_title(x) for x in designs)
     chosen: List[str] = []
     for k, design in enumerate(designs):
+        if "leg_shape" in explicit[k] and design.get("leg_shape") == "slim":
+            explicit[k] = [*explicit[k], "leg_ease", "hip_ease"]   # widening the legs would take back what was asked for
         designs[k], why = choose_construction(design, explicit[k])
         chosen += why
     document = await d.create(name, designs)

@@ -1321,7 +1321,7 @@ private:
         if (!r.ok) { msg = r.errorCode + ": " + r.errorMessage; return false; }   // nothing replaced
         next.simulation.quality = accurateCloth_ ? "accurate" : "interactive";
         next.simulation.substeps = accurateCloth_ ? 8 : 4;
-        next.simulation.selfCollision = next.simulation.pressedSeams = next.simulation.contactFriction = true;
+        next.simulation.selfCollision = next.simulation.pressedSeams = next.simulation.contactFriction = next.simulation.joinedSeams = next.simulation.movingFit = true;
         installReplacementDocument(std::move(next), std::string(), true);
         lastCreated_ = r.created;
         std::string bm;

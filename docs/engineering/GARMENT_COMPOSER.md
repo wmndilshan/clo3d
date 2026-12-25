@@ -1,6 +1,6 @@
 # Garments from a design description
 
-Source: [GarmentComposer.h](../../cpp/fitting/GarmentComposer.h), command `compose_garment` in [PatternCommands.h](../../cpp/fitting/PatternCommands.h). Added in Phase 17; construction details, seams that behave like sewn cloth and contact friction in Phase 18.
+Source: [GarmentComposer.h](../../cpp/fitting/GarmentComposer.h), command `compose_garment` in [PatternCommands.h](../../cpp/fitting/PatternCommands.h). Added in Phase 17; construction details, seams that behave like sewn cloth and contact friction in Phase 18; bust darts, slim legs and garments that move on the body in Phase 19.
 
 A design is a small object. The composer turns it, together with the avatar's measurements, into an ordinary pattern document: pieces with curved edges, seams, grain, placement around the body and fabrics. Nothing downstream knows that a pattern was composed. It is edited, saved, fitted, simulated and drawn like one that was drawn by hand.
 
@@ -22,6 +22,8 @@ A design is a small object. The composer turns it, together with the avatar's me
 | `flare` | hem girth minus hip girth, metres |
 | `waist_height` | skirt, trousers: `mid` (at the hip bones), `high` (the natural waist) |
 | `waist_finish` | skirt, trousers: `elastic` (held by its own edge), `band` (a double waistband) |
+| `bust_dart` | bodices: `auto` (a side bust dart in woven cloth, none in jersey), `side`, `none` |
+| `leg_shape` | trousers, jumpsuit: `straight`, `slim` (full length only) |
 | `darts` | dress, skirt: `none`, `waist` (front and back, on both sides of a waist seam) |
 | `gather` | dress, or a skirt with a band: the skirt's waist edge is cut 1.0 to 1.5 times as long and drawn up |
 | `cuffs` | `none`, `band`: sleeves gathered into a double cuff, which is part of the sleeve length |
@@ -32,7 +34,9 @@ A design is a small object. The composer turns it, together with the avatar's me
 
 A part the garment has no place for (cuffs without sleeves, darts together with gathers) is an error with the reason.
 
-**Ease of legs.** Legs that say nothing get 50 % at the thigh and 23 % at the hip for full-length trousers, 42 % and 20 % for full-length one-piece garments, 30 % and 18 % for shorts. Phase 17 used 16 % and 8 %, which fitted standing and bound in a squat. Slim values are still accepted; they exceed the motion limit in a squat (28 % stretch, limit 20 %).
+**Ease of legs.** Legs that say nothing get 50 % at the thigh and 23 % at the hip for full-length trousers, 42 % and 20 % for full-length one-piece garments, 30 % and 18 % for shorts. Phase 17 used 16 % and 8 %, which fitted standing and bound in a squat.
+
+**Slim legs** (`leg_shape: slim`) get 28 % at the thigh, 16 % at the hip, at least 55 cm at the knee and 38 cm at the hem: the least room found with which a woven leg passes a squat with margin. Closer values can be given; the composer then warns that a woven leg may bind.
 
 Unknown properties, unknown choices and numbers outside their range are errors. They are never clamped silently.
 
@@ -40,7 +44,8 @@ Unknown properties, unknown choices and numbers outside their range are errors. 
 
 - **Undo and preview** work as for every design command: one revision, checked before it is applied.
 - **Hand edits are protected.** The design is stored in `pattern.design`. Any later change to a piece or seam marks it `edited`. Composing over an edited pattern is refused (`HAND_EDITS`) unless the command says `"replace_edits": true`.
-- **Outfits**: `add_garment` takes a `design`; `garment_command` reaches `compose_garment` for one garment of the outfit.
+- **Assistant**: a language model changes an open design with the tool `change_garment`, which holds only what changes. The agent ([design_changes.py](../../python/agent/design_changes.py)) copies the rest of the design from the document and turns the call into a preview and an apply that needs approval, both `compose_garment`. Hand edits stay protected by the engine.
+- **Outfits**: the document's own settings apply to every garment in it; the switches are in the outfit panel under "Seams and friction". `add_garment` takes a `design`; `garment_command` reaches `compose_garment` for one garment of the outfit.
 
 ## How the bodice is shaped
 
@@ -52,6 +57,8 @@ These lengths come from the avatar's measured outline. No constant is tuned to a
 | Side seam | passes through the body's girth, plus the ease, at one third and two thirds of its height | the panel had 29 cm per quarter where the body has 22 cm; the rest stood out like wings |
 | Top edge without shoulders | the girth of the body at that height, plus the ease | too wide for the edge that holds the garment up |
 | Skirt of a dress | laid out below the bodice's lowest point before sewing | the waist seam started folded under: up to 94 crossing triangles, now 0 |
+
+**Bust dart.** The front is cut longer by what the bust needs, and that length is taken up in the side seam by a dart that points at the bust. Its two legs are equally long. It gives the front the shape of a tailored bodice. It does not lower the measured stretch: 2.9 % with and without it on a woven dress at rest, 8.8 % with and 7.2 % without in Walk. What lowered the stretch of the bodice is the way seams meet the body (`joinedSeams`, below). On bodies whose bust needs no extra length, none is cut.
 
 ## Placement and seams added for it
 
@@ -74,6 +81,25 @@ Two document settings, off by default and on for garments the designer creates. 
 |---|---|---|
 | `simulation.pressedSeams` | the cloth on both sides of a seam bends across it with twice the fabric's stiffness, instead of turning like a hinge; sewn points of a held waist are bound at one point; a held waist or waistband is spread evenly round the body's convex outline and held at its height before the rest is sewn to it; one seam pass after contact | an estimate from the construction: a pressed seam has its allowances as extra layers |
 | `simulation.contactFriction` | cloth slides on the skin as far as contact pressure lets it (Coulomb), instead of losing 30 % of its slip in every substep | `skinFriction` of each fabric is an estimate; no measured value is used |
+
+## Joined seams and moving on the body
+
+Two more document settings (Phase 19), off by default and on for garments the designer creates. Documents saved before keep their behaviour.
+
+| Setting | What it does |
+|---|---|
+| `simulation.joinedSeams` | the points sewn into one stitch meet the body as one point. Before, the two sides were pushed apart by contact and pulled together afterwards, which put tension into armholes and side seams that nothing balanced |
+| `simulation.movingFit` | cloth and waist slide when they are pulled hard enough; see below |
+
+`movingFit` contains:
+
+- **Friction against tension.** Cloth stays on the skin only as far as friction can hold its pull. Friction is measured against the skin's own motion in every substep.
+- **A waist that rides.** A closed waist slides down and tilts as one ring when the pull on it exceeds its grip. It never waves. Lower down the body is wider: the ring tightens, pushes back up and grips harder, and stops there. An elastic edge is taut from the start and gives easily. A doubled or faced band is firm and first uses up its ease. It does not climb back when the wearer stands up. The upper edge of a strapless garment stays where it was fitted, as if boned.
+- **Squeezed cloth** between an arm and the trunk rests halfway between them when two contact offsets do not fit.
+- **Legs are put in one each.** While the seams close, the cloth of each leg stays on its own side of the body's middle.
+- **In outfits**, the outer garment is also kept off the points and edges of the inner one, so a waistband does not come through the top. The garments keep 9 mm between them instead of 6 mm, because the outer one also has to clear the raised edges of the inner one.
+
+**These numbers are estimates**, not measurements: grip of a resting band 5 N per metre, resistance of an elastic 30 N and of a sewn band 200 N (at twice its length), friction 0.4, largest slide 8 cm. The result depends on them: with twice the grip, slim trousers reach 20.9 % in a squat and exceed the limit of 20 %.
 
 ## Meshing
 
@@ -102,9 +128,8 @@ Measured after 420 fitting steps at 25 mm spacing:
 
 ## Not covered
 
-- No buttons, pockets, lapels, linings, pleats or grading, and no bust darts. The blocks are simplified.
+- No buttons, pockets, lapels, linings, pleats or grading. The blocks are simplified.
 - A zip is an opening in the pattern. It is not opened and closed in the simulation. The composer says when a dress or jumpsuit without an opening would have to stretch to be put on, and by how much.
-- The waist edge is bound to the skin. It does not ride down when the wearer squats, as a real waistband does. Two models of that were tried in Phase 18 and rejected: a band that slides tore the waist (39 to 43 % stretch), a band that keeps its length opened seams by 7 mm.
-- Sleeved bodices keep a local stretch of 10 to 14 % at the armhole and upper arm. The fit check reports it.
+- A waist slides at most 8 cm and does not climb back by itself. Without `movingFit` it is bound to the skin.
 - The flare of a skirt is cut in at the side seams and falls into a fold there.
 - Skirts with more than about 1.2 m of extra hem can hang up on themselves in light cloth.

@@ -1,0 +1,31 @@
+{
+  "name": "a laboratory record for a fabric: loaded, its origin shown, compared with its readings, removed (phase 19)",
+  "steps": [
+    {"wait_frames": 5},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/doc/kind", "eq": "pattern"}, {"ptr": "/doc/fabrics/1/origin", "eq": "estimated"}]},
+    {"save": {"ptr": "/doc/fingerprint", "as": "fp"}},
+    {"save": {"ptr": "/doc/revision", "as": "rev0"}},
+    {"click": "Striped cotton", "prefix": true},
+    {"open": "Measured properties", "scroll_near": "Texture file (2D preview)"},
+    {"log": "a file that is not there changes nothing"},
+    {"set_text": "Record file", "scroll_near": "Measured properties", "text": "no_such_record.json"},
+    {"click": "Load record file", "scroll_near": "Measured properties"},
+    {"wait_frames": 3},
+    {"expect": [{"ptr": "/doc/revision", "eq_var": "rev0"}, {"ptr": "/doc/fabrics/1/origin", "eq": "estimated"}]},
+    {"log": "the cotton twill record of the library"},
+    {"set_text": "Record file", "scroll_near": "Measured properties", "text": "ui_fixtures/TRI_KES_COTTON_TWILL_79.json"},
+    {"click": "Load record file", "scroll_near": "Measured properties"},
+    {"wait_idle": true},
+    {"expect": [
+      {"ptr": "/doc/revision", "ne_var": "rev0"},
+      {"ptr": "/doc/fabrics/1/origin", "eq": "measured, record unverified (TRI_KES_COTTON_TWILL_79)"},
+      {"ptr": "/doc/fingerprint", "eq_var": "fp"}
+    ]},
+    {"click": "Compare with the readings", "scroll_near": "Measured properties"},
+    {"wait_frames": 5},
+    {"click": "Back to the preset", "scroll_near": "Measured properties"},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/doc/fabrics/1/origin", "eq": "estimated"}, {"ptr": "/doc/fingerprint", "eq_var": "fp"}]}
+  ]
+}

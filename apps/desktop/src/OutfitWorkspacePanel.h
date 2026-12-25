@@ -25,6 +25,7 @@
 #include "SimulationSession.h"
 #include "DesignForm.h"
 #include "GarmentWorkUi.h"
+#include "MeasuredFabricUi.h"
 #include "cpp/rendering/TextureImage.h"
 #include "cpp/ui_test/ImGuiTestHooks.h"
 #include <imgui.h>
@@ -105,6 +106,7 @@ public:
         libraryAdd(s, status);
         selectedGarment(s, d, status);
         fabrics(s, d, status);
+        clothSettings(s, status);
         if (ImGui::CollapsingHeader("Fit check")) {
             const std::string clicked = fitFindings(s);   // "instance: piece"
             if (!clicked.empty()) sel_ = clicked.substr(0, clicked.find(':'));
@@ -325,7 +327,7 @@ private:
         }
         if (ImGui::BeginCombo("Fabric", inst->fabricId.c_str())) {
             for (const auto& f : d.fabrics)
-                if (ImGui::Selectable((f.id + "  " + f.name + "  (" + f.physical.presetId + ", ESTIMATED)").c_str(), f.id == inst->fabricId))
+                if (ImGui::Selectable((f.id + "  " + f.name + "  (" + f.physical.presetId + ", " + fabricOrigin(f.physical) + ")").c_str(), f.id == inst->fabricId))
                     run(s, {{"op", "assign_garment_fabric"}, {"instance", sel_}, {"fabric", f.id}}, status);
             ImGui::EndCombo();
         }
@@ -409,7 +411,7 @@ private:
     void fabrics(SimulationSession& s, const doc::GarmentDocument& d, std::string& status) {
         if (!ImGui::CollapsingHeader("Fabrics and textures")) return;
         for (const auto& f : d.fabrics) {
-            const std::string lbl = f.id + "  " + f.name + "  (" + f.physical.presetId + ", ESTIMATED)";
+            const std::string lbl = f.id + "  " + f.name + "  (" + f.physical.presetId + ", " + fabricOrigin(f.physical) + ")";
             if (ImGui::Selectable(lbl.c_str(), selFabric_ == f.id)) selFabric_ = f.id;
         }
         ImGui::InputText("Fabric name", fabName_, sizeof fabName_);

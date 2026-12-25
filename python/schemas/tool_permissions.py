@@ -59,6 +59,8 @@ TOOL_PERMISSIONS: Dict[str, ToolPermission] = {
     "render_garment_document": ToolPermission.LONG_RUNNING,
     # Outfits (phase 12): library and outfit view are read-only; outfit edits go through apply_design_command.
     "list_garment_styles": ToolPermission.READ_ONLY,
+    "list_fabric_records": ToolPermission.READ_ONLY,
+    "check_fabric_record": ToolPermission.READ_ONLY,
     "inspect_outfit": ToolPermission.READ_ONLY,
     "explain_outfit_build": ToolPermission.READ_ONLY,   # phase 13: outfit pose / transfer / settings, no fit
     # Persistent GarmentDocument lifecycle & human-approved design edits (Phase 10).

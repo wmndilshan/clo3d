@@ -47,7 +47,7 @@ inline const std::vector<std::string>& designCommandOps() {
         // drafting from a design description and the avatar's measurements (GarmentComposer.h)
         "compose_garment",
         // fabric library and assignment
-        "create_fabric", "update_fabric_visual", "update_fabric_physical", "rename_fabric", "delete_fabric", "assign_fabric",
+        "create_fabric", "update_fabric_visual", "update_fabric_physical", "set_fabric_measurement", "rename_fabric", "delete_fabric", "assign_fabric",
         // scene / presentation
         "set_scene",
         // outfits (garmentKind "outfit", schema v4)
@@ -295,7 +295,7 @@ inline CommandResult applyDesignCommand(GarmentDocument& doc, const nlohmann::js
         const std::string op = strArg(c, "op");
         if (std::find(designCommandOps().begin(), designCommandOps().end(), op) == designCommandOps().end())
             throw Fail{"UNKNOWN_COMMAND", "unknown design command '" + op + "'"};
-        const bool sceneOrFabric = op == "set_scene" || op == "create_fabric" || op == "update_fabric_visual" || op == "update_fabric_physical" ||
+        const bool sceneOrFabric = op == "set_scene" || op == "create_fabric" || op == "update_fabric_visual" || op == "update_fabric_physical" || op == "set_fabric_measurement" ||
                                    op == "rename_fabric" || op == "delete_fabric";
         if (isOutfitOp(op)) {
             if (next.garmentKind != "outfit") throw Fail{"NOT_AN_OUTFIT", "'" + op + "' applies to outfit documents (garmentKind 'outfit')"};
@@ -604,7 +604,43 @@ inline CommandResult applyDesignCommand(GarmentDocument& doc, const nlohmann::js
             f.physical.provenanceStatus = MaterialProvenanceStatus::Estimated;
             f.physical.provenanceNote = "Estimated simulation preset - NOT laboratory calibrated";
             f.physical.verifiedDatasetPath.clear();
+            f.physical.measurement = nullptr;
             r.summary = "Fabric '" + f.name + "' now simulates as ESTIMATED preset " + preset;
+        } else if (op == "set_fabric_measurement") {
+            // A laboratory record for a fabric (null: back to the preset alone). What the record does not have stays the
+            // preset's estimate; its origin is kept and never raised to "verified" here.
+            FabricEntry& f = fabric(next, strArg(c, "fabric"));
+            nlohmann::json given = arg(c, "record");
+            if (given.is_string()) {   // the id of a record of the library
+                std::string error;
+                given = measured::libraryRecord(given.get<std::string>(), error);
+                if (!error.empty()) throw Fail{"INVALID_MEASUREMENT", error};
+            }
+            if (given.is_null()) {
+                f.physical.measurement = nullptr;
+                f.physical.provenanceStatus = MaterialProvenanceStatus::Estimated;
+                f.physical.provenanceNote = "Estimated simulation preset - NOT laboratory calibrated";
+                r.summary = "Fabric '" + f.name + "' simulates as ESTIMATED preset " + f.physical.presetId + " again";
+            } else {
+                FabricSpecimenRecord record;
+                clo3d::ValidationResult issues;
+                if (!given.is_object() || !FabricMeasurementParser::parseJSON(given.dump(), record, issues))
+                    throw Fail{"INVALID_MEASUREMENT", issues.issues.empty() ? "'record' must be a fabric measurement record" : issues.issues.front().message};
+                const bool real = record.isRealPhysicalMeasurement(), published = record.provenance.dataOrigin == "PUBLISHED_LITERATURE_SUMMARY";
+                f.physical.measurement = FabricMeasurementParser::serializeToJSON(record);
+                f.physical.provenanceStatus = real || published ? MaterialProvenanceStatus::MeasuredUnverified : MaterialProvenanceStatus::Synthetic;
+                f.physical.verifiedDatasetPath.clear();
+                f.physical.provenanceNote = "Record " + record.specimenId + ", " + (record.provenance.laboratoryOrSource.empty() ? std::string("source not given") : record.provenance.laboratoryOrSource) +
+                                            (record.provenance.auditReason.empty() ? std::string() : ": " + record.provenance.auditReason);
+                FabricPresetId pid{};
+                parseFabricPresetId(f.physical.presetId, pid);
+                const measured::Fabric m = measured::resolve(record, FabricPresets::get(pid));
+                size_t known = 0;
+                for (const auto& p : m.properties) known += p.source != "estimated";
+                r.created = {{"fabric", f.id}, {"properties", measured::propertiesJson(m)}, {"warnings", m.warnings}, {"provenanceStatus", provenanceToString(f.physical.provenanceStatus)}};
+                r.summary = "Fabric '" + f.name + "' uses record " + record.specimenId + ": " + std::to_string(known) + " of " + std::to_string(m.properties.size()) + " values from it, the rest estimated (" +
+                            provenanceToString(f.physical.provenanceStatus) + ")";
+            }
         } else if (op == "rename_fabric") {
             FabricEntry& f = fabric(next, strArg(c, "fabric"));
             const std::string name = strArg(c, "name");
@@ -685,7 +721,7 @@ inline std::string allocInstanceId(GarmentDocument& d) { return "g" + std::to_st
 
 // Style parameters of a garment (the shared simulation / resolution parameters are the outfit's, not a garment's).
 inline bool isStyleParameter(const GarmentDocument& g, const std::string& name) {
-    if (name == "meshSpacingM" || name == "collisionOffsetM" || name == "surfaceContact" || name == "selfCollision" || name == "pressedSeams" || name == "contactFriction") return false;
+    if (name == "meshSpacingM" || name == "collisionOffsetM" || name == "surfaceContact" || name == "selfCollision" || name == "pressedSeams" || name == "contactFriction" || name == "joinedSeams" || name == "movingFit") return false;
     for (const auto& p : listParameters(g)) if (p.name == name) return true;
     return false;
 }
@@ -825,7 +861,7 @@ inline void applyOutfitOp(GarmentDocument& next, const std::string& op, const nl
         const auto& inner = arg(c, "command");
         if (!inner.is_object() || !inner.contains("op") || !inner["op"].is_string()) throw Fail{"INVALID_COMMAND", "'command' must be a design command object"};
         const std::string iop = inner["op"].get<std::string>();
-        if (isOutfitOp(iop) || iop == "set_scene" || iop == "create_fabric" || iop == "update_fabric_visual" || iop == "update_fabric_physical" ||
+        if (isOutfitOp(iop) || iop == "set_scene" || iop == "create_fabric" || iop == "update_fabric_visual" || iop == "update_fabric_physical" || op == "set_fabric_measurement" ||
             iop == "rename_fabric" || iop == "delete_fabric")
             throw Fail{"INVALID_COMMAND", "'" + iop + "' is an outfit-level command; send it directly, not inside garment_command"};
         if (i.garment.garmentKind != "pattern")
@@ -899,7 +935,7 @@ inline nlohmann::json outfitView(const GarmentDocument& d) {
         const GarmentDocument comp = componentDocument(d, i);
         nlohmann::json params = nlohmann::json::array();
         for (const auto& p : listParameters(i.garment)) {
-            if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction") continue;
+            if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction" || p.name == "joinedSeams" || p.name == "movingFit") continue;
             params.push_back({{"name", p.name}, {"label", p.label}, {"kind", p.kind}, {"unit", p.unit}, {"min", p.minVal}, {"max", p.maxVal}, {"value", p.currentValue}});
         }
         const conv::Capability cap = conv::capability(i.garment.garmentKind);
@@ -936,7 +972,7 @@ inline nlohmann::json garmentLibrary() {
         const GarmentDocument g = createDefault(k);
         nlohmann::json params = nlohmann::json::array();
         for (const auto& p : listParameters(g)) {
-            if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction") continue;
+            if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction" || p.name == "joinedSeams" || p.name == "movingFit") continue;
             params.push_back({{"name", p.name}, {"label", p.label}, {"kind", p.kind}, {"unit", p.unit}, {"min", p.minVal}, {"max", p.maxVal}, {"default", p.currentValue}});
         }
         const conv::Capability cap = conv::capability(k);

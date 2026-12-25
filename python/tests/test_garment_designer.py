@@ -222,7 +222,8 @@ class TestDesignLoop(unittest.TestCase):
         out = self._design(eng, {"request": "trousers", "motion_clips": ["Squat"], "max_rounds": 1}, sid="motion2").result["data"]
         self.assertNotIn("leg_ease", out["document"]["pattern"]["design"])
         out = self._design(eng, {"request": "slim trousers", "motion_clips": ["Squat"], "max_rounds": 1}, sid="motion3").result["data"]
-        self.assertEqual(out["document"]["pattern"]["design"]["leg_ease"], 0.10)   # asked for: reported, not changed
+        self.assertEqual(out["document"]["pattern"]["design"]["leg_shape"], "slim")
+        self.assertNotIn("leg_ease", out["document"]["pattern"]["design"])   # asked for: reported, not changed
         self.assertIn("the request fixed it", out["tradeoffs"][0])
 
     def test_a_planner_that_leaves_the_leg_length_out(self):
@@ -231,6 +232,18 @@ class TestDesignLoop(unittest.TestCase):
             eng = ScriptedEngine(lambda d: 1.0, lambda d: [])
             out = self._design(eng, {"request": words, "garments": [{"type": kind}], "max_rounds": 0}, sid=f"legs{n}").result["data"]
             self.assertEqual(out["document"]["pattern"]["design"]["inseam"], inseam, words)
+
+    def test_a_planner_that_leaves_out_what_the_words_say(self):
+        for n, (words, garment, want) in enumerate((
+                ("wool trousers with a front fly", {"type": "trousers"}, {"closure": "zip_front"}),
+                ("a sweatshirt", {"type": "top"}, {"sleeve_left": "long", "sleeve_right": "long"}),
+                ("a sweatshirt", {"type": "top", "shoulders": "left"}, {"sleeve_left": "long", "sleeve_right": None}),
+                ("a cotton dress", {"type": "dress", "fabric": "cotton_jersey"}, {"fabric": "woven_blouse"}),
+                ("a stretchy cotton dress", {"type": "dress", "fabric": "cotton_jersey"}, {"fabric": "cotton_jersey"}),
+                ("a dress with a zip", {"type": "dress", "closure": "none"}, {"closure": "none"}))):   # what the planner did say stands
+            out = self._design(ScriptedEngine(lambda d: 1.0, lambda d: []), {"request": words, "garments": [garment], "max_rounds": 0}, sid=f"words{n}").result["data"]
+            made = out["document"]["pattern"]["design"]
+            self.assertEqual({k: made.get(k) for k in want}, want, words)
 
     def test_outfit_changes_only_the_garment_concerned(self):
         def findings(d):

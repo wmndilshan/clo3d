@@ -40,9 +40,11 @@ struct Design {
     float length = 0.0f;                   // skirt: waist to hem; top: natural waist to hem; 0: the type's usual length
     float inseam = 0.10f;                  // legs: crotch to hem; >= 0.70 full length
     float seatRise = 0.04f;                // legs: extra length at the centre back above the side seams, m (0.04: the registered jeans)
+    std::string legShape = "straight";     // full-length legs: straight | slim (close at the thigh, tapered below the knee)
     std::string waistHeight = "mid";       // skirt, trousers: mid (at the hip bones) | high (the natural waist)
     std::string waistFinish = "elastic";   // skirt, trousers: elastic (the cloth's own edge) | band (a double waistband)
     std::string darts = "none";            // none | waist (front and back, both halves of a waist seam)
+    std::string bustDart = "auto";         // auto | none | side (from the side seam towards the bust). auto: woven cloth over a bust that needs it
     float gather = 1.0f;                   // skirt: its waist edge is cut this many times as long as the waist it is sewn to
     std::string cuffs = "none";            // none | band: sleeves are gathered into a double cuff
     std::string collar = "none";           // none | stand
@@ -70,7 +72,7 @@ inline const std::map<std::string, std::vector<std::string>>& choices() {
     static const std::map<std::string, std::vector<std::string>> c = {
         {"type", {"top", "dress", "skirt", "trousers", "jumpsuit"}}, {"neckline", {"crew", "scoop", "v", "boat", "square"}},
         {"shoulders", {"both", "left", "right", "none"}}, {"sleeve_left", sleeve}, {"sleeve_right", sleeve},
-        {"waist_height", {"mid", "high"}}, {"waist_finish", {"elastic", "band"}}, {"darts", {"none", "waist"}}, {"cuffs", {"none", "band"}}, {"collar", {"none", "stand"}}, {"closure", {"none", "zip_back", "zip_front"}}};
+        {"leg_shape", {"straight", "slim"}}, {"waist_height", {"mid", "high"}}, {"waist_finish", {"elastic", "band"}}, {"darts", {"none", "waist"}}, {"bust_dart", {"auto", "none", "side"}}, {"cuffs", {"none", "band"}}, {"collar", {"none", "stand"}}, {"closure", {"none", "zip_back", "zip_front"}}};
     return c;
 }
 
@@ -80,7 +82,7 @@ inline bool parse(const nlohmann::json& j, Design& d, std::string& error) {
     if (!j.contains("type")) { error = "the design needs a 'type' (top, dress, skirt, trousers or jumpsuit)"; return false; }
     std::map<std::string, std::string*> text = {{"type", &d.type}, {"neckline", &d.neckline}, {"shoulders", &d.shoulders},
                                                 {"sleeve_left", &d.sleeveLeft}, {"sleeve_right", &d.sleeveRight},
-                                                {"waist_height", &d.waistHeight}, {"waist_finish", &d.waistFinish}, {"darts", &d.darts}, {"cuffs", &d.cuffs}, {"collar", &d.collar}, {"closure", &d.closure}};
+                                                {"leg_shape", &d.legShape}, {"waist_height", &d.waistHeight}, {"waist_finish", &d.waistFinish}, {"darts", &d.darts}, {"bust_dart", &d.bustDart}, {"cuffs", &d.cuffs}, {"collar", &d.collar}, {"closure", &d.closure}};
     std::map<std::string, float*> number = {{"neck_depth", &d.neckDepth}, {"strap_width", &d.strapWidth}, {"chest_ease", &d.chestEase},
                                             {"waist_ease", &d.waistEase}, {"hip_ease", &d.hipEase}, {"leg_ease", &d.legEase}, {"torso_ease", &d.torsoEase},
                                             {"length", &d.length}, {"inseam", &d.inseam}, {"flare", &d.flare}, {"seat_rise", &d.seatRise}, {"gather", &d.gather}};
@@ -126,10 +128,13 @@ inline bool parse(const nlohmann::json& j, Design& d, std::string& error) {
     // not say about the ease of the legs is therefore cut for sitting and squatting (PHASE_18_IMPLEMENTATION_REPORT.md).
     if (d.hasLegs()) {
         const bool full = d.inseam >= 0.70f, trousers = d.type == "trousers";   // a one-piece garment gives at the waist seam as well
-        if (!j.contains("leg_ease")) d.legEase = !full ? 0.30f : trousers ? 0.50f : 0.42f;
-        if (!j.contains("hip_ease")) d.hipEase = !full ? 0.18f : trousers ? 0.23f : 0.20f;
+        const bool slim = d.legShape == "slim";   // PHASE_19_IMPLEMENTATION_REPORT.md: the least a woven leg takes to squat in
+        if (slim && !full) { error = "a slim leg shape needs full-length legs (inseam 0.70 or more); shorts are cut with leg_ease"; return false; }
+        if (!j.contains("leg_ease")) d.legEase = !full ? 0.30f : slim ? 0.28f : trousers ? 0.50f : 0.42f;
+        if (!j.contains("hip_ease")) d.hipEase = !full ? 0.18f : slim ? 0.16f : trousers ? 0.23f : 0.20f;
         if (!j.contains("torso_ease")) d.torsoEase = 0.06f;
     }
+    else if (j.contains("leg_shape")) { error = "a " + d.type + " has no legs to shape"; return false; }
     if (d.hasBodice()) {
         if (d.sleeveLeft != "none" && (d.shoulders == "right" || d.shoulders == "none")) { error = "a left sleeve needs a left shoulder"; return false; }
         if (d.sleeveRight != "none" && (d.shoulders == "left" || d.shoulders == "none")) { error = "a right sleeve needs a right shoulder"; return false; }
@@ -144,6 +149,7 @@ inline bool parse(const nlohmann::json& j, Design& d, std::string& error) {
     if (d.gather > 1.0f + 1e-4f && !(d.type == "dress" || (d.type == "skirt" && d.waistFinish == "band"))) { error = "gathers need a waist seam or a waistband to hold them: a dress, or a skirt with waist_finish band"; return false; }
     if (d.gather > 1.0f + 1e-4f && d.darts != "none") { error = "a gathered waist takes its width in gathers, not in darts"; return false; }
     if (d.darts != "none" && d.type != "skirt" && d.type != "dress") { error = "waist darts are drafted for skirts and dresses"; return false; }
+    if (d.bustDart == "side" && !d.hasBodice()) { error = "a bust dart needs a bodice: a top, dress or jumpsuit"; return false; }
     if (d.cuffs != "none" && d.sleeveLeft == "none" && d.sleeveRight == "none") { error = "cuffs need sleeves"; return false; }
     if (d.collar != "none" && !(d.hasBodice() && d.shoulders == "both" && d.neckline == "crew")) { error = "a stand collar needs both shoulders and a crew neckline"; return false; }
     if (d.closure == "zip_front" && d.hasBodice() && d.neckline == "v") { error = "a front opening is drafted for crew, scoop, boat and square necklines"; return false; }
@@ -331,7 +337,7 @@ inline Draft draft(const Design& s, const BodyLandmarks& L, uint64_t nextId = 1)
         }
     };
     auto sewDarts = [&](const pat::Piece& p) {
-        for (const char* side : {"L", "R"}) if (hasEdge(p, std::string("Dart ") + side + " a")) sew(d, p, std::string("Dart ") + side + " a", p, std::string("Dart ") + side + " b");
+        for (const char* side : {"Dart L", "Dart R", "Bust Dart L", "Bust Dart R"}) if (hasEdge(p, std::string(side) + " a")) sew(d, p, std::string(side) + " a", p, std::string(side) + " b");
     };
     // One panel, or the two halves of an opened one. The centre edge is the zip down to `zipTo` and an ordinary seam below.
     auto panels = [&](const std::string& name, const Outline& o, int back, const std::string& mode, float zipTo) {
@@ -389,6 +395,7 @@ inline Draft draft(const Design& s, const BodyLandmarks& L, uint64_t nextId = 1)
         if (full) {   // the hem ends above the instep and heel, which would catch it in a squat
             st.hemY = std::max(0.10f, L.crotchY - st.riseBelowCrotch - s.inseam);
             st.openingGirth = 0.44f;
+            if (s.legShape == "slim") { st.openingGirth = 0.38f; st.kneeMinGirth = 0.55f; }
         }
         const TrouserBlock b = TrouserGarments::block(L, st);
         waistFront = b.upperWidth(true, 0.0f);
@@ -434,6 +441,9 @@ inline Draft draft(const Design& s, const BodyLandmarks& L, uint64_t nextId = 1)
         }
         note("Legs: four panels with shaped front and back crotch curves, crotch point " + cm(st.riseBelowCrotch) + " below the body for room to move, " +
              (full ? "full length" : "inseam " + cm(s.inseam)) + ", " + std::to_string(int(std::lround(100 * s.legEase))) + "% ease at the thigh.");
+        if (full && s.legShape == "slim") note("Slim legs: 38 cm at the hem, with room left at the knee and the seat, where the body grows when it bends.");
+        if (full && s.legEase < 0.22f && s.fabric != "cotton_jersey")
+            note("The legs are cut very close for a cloth that does not stretch: they fit standing, but in a deep squat the cloth is strained beyond the engine's limit. 25% ease at the thigh is about the least that lets a woven leg squat.");
         if (s.seatRise > 0.0f) note("Seat: the back waist rises " + cm(s.seatRise) + " to the centre back, the extra length the seat needs when the hips bend.");
     }
 
@@ -510,6 +520,7 @@ inline Draft draft(const Design& s, const BodyLandmarks& L, uint64_t nextId = 1)
         // Length over the bust and the shoulder blades: from the shoulder (without one: the top edge) to the waist the cloth
         // runs over the fullest point, taut like a tape, not straight down. The front and the back are that much longer at the
         // centre than at the side seams; cut level, the waist seam is pulled up and the sides stand out under the arms.
+        float toBust = 0.0f;   // of the front: from the top of the bodice to the bust point, over the body
         auto over = [&](bool back) {
             auto z = [&](float y) { return (back ? -1.0f : 1.0f) * L.trunk.sample(L.trunk.cz, y) + L.trunk.sample(L.trunk.halfZ, y); };
             const bool hung = left || right;
@@ -526,14 +537,33 @@ inline Draft draft(const Design& s, const BodyLandmarks& L, uint64_t nextId = 1)
                 tape.push_back(q);
             }
             float length = 0.0f;
-            for (size_t k = 1; k < tape.size(); ++k) length += glm::length(tape[k] - tape[k - 1]);
+            for (size_t k = 1; k < tape.size(); ++k) {
+                const float part = glm::length(tape[k] - tape[k - 1]), bust = topY - L.bustPoint.y;
+                if (!back) toBust += part * std::clamp((bust - tape[k - 1].x) / std::max(tape[k].x - tape[k - 1].x, 1e-6f), 0.0f, 1.0f);
+                length += part;
+            }
             return std::clamp(length - (tape.back().x - tape.front().x), 0.0f, 0.10f);
         };
         const float overFront = over(false), overBack = over(true);
         // Laid out for sewing, the skirt lies below the bodice's lowest point; above it the waist seam would start folded under.
         if (s.type == "dress") for (auto* group : {&skirt, &skirtFront, &skirtBack}) for (auto& p : *group) p.placement.yOffset -= p.placement.back ? overBack : overFront;
+        // Bust dart: the extra length of the front is needed over the bust, not along the centre only. A wedge from the side
+        // seam towards the bust gives it there: below the dart the front is cut lower by the wedge, and the sewn side seam is
+        // as long as the back's. What the dart does not take stays in the curve of the waist edge.
+        const float bustSpare = 0.02f;   // the dart ends this far from the bust point
+        float bust = s.bustDart == "side" ? overFront : s.bustDart == "auto" && s.fabric != "cotton_jersey" && overFront > 0.02f ? overFront : 0.0f;
+        bust = std::min(bust, 0.045f);
+        const float bustTop = (left || right ? neckL.y : armpitY) - toBust;                          // height of the bust on the pattern
+        const float bustAt = std::min(bustTop + 0.5f * bust, armpitY - 0.035f);   // of the dart's upper leg at the seam; below the armhole the dart slants up
+        const float bustTipX = L.bustPoint.x + bustSpare;
+        if (bust < 0.008f || bustAt < hemY + 0.05f) {
+            if (s.bustDart == "side") note("No bust dart was cut: the front needs only " + cm(overFront) + " of extra length over the bust.");
+            bust = 0.0f;
+        } else note("Bust darts: " + cm(bust) + " deep, from the side seams to " + cm(bustSpare) + " beside the bust. They give the front its length over the bust, where the body needs it.");
         for (int back = 0; back < 2; ++back) {
-            const float waist = (back ? waistBack : waistFront) + dart, sag = back ? overBack : overFront;
+            const float drop = back ? 0.0f : bust;   // the front below its darts lies this much lower
+            const float waist = (back ? waistBack : waistFront) + dart, sag = (back ? overBack : overFront) - drop;
+            const float baseY = hemY - drop;
             const float neckLow = neckY - lift - (back ? std::min(depth, s.neckline == "boat" ? 0.03f : 0.025f) : depth);
             Outline o;
             // Hem or waist seam.
@@ -543,14 +573,41 @@ inline Draft draft(const Design& s, const BodyLandmarks& L, uint64_t nextId = 1)
                 for (float y = std::max(hemY, L.crotchY + 0.02f); y <= waistY; y += 0.01f) g = std::max(g, L.trunk.girthAt(y));
                 bottomX = std::max(waist, 0.25f * wear(g, s.hipEase));
             }
-            o.start = Vec2(-bottomX, hemY);
-            if (dart > 0.0f) waistEdge(o, bottomX, hemY, true, dart, sag);
-            else if (s.type == "jumpsuit" && !opened(back)) { o.line("Waist R", Vec2(0.0f, hemY - sag)); o.line("Waist L", Vec2(bottomX, hemY)); }
-            else o.curve(s.type == "top" ? "Hem" : "Waist", Vec2(-bottomX / 3.0f, hemY - sag * 4.0f / 3.0f), Vec2(bottomX / 3.0f, hemY - sag * 4.0f / 3.0f), Vec2(bottomX, hemY));
+            o.start = Vec2(-bottomX, baseY);
+            if (dart > 0.0f) waistEdge(o, bottomX, baseY, true, dart, sag);
+            else if (s.type == "jumpsuit" && !opened(back)) { o.line("Waist R", Vec2(0.0f, baseY - sag)); o.line("Waist L", Vec2(bottomX, baseY)); }
+            else o.curve(s.type == "top" ? "Hem" : "Waist", Vec2(-bottomX / 3.0f, baseY - sag * 4.0f / 3.0f), Vec2(bottomX / 3.0f, baseY - sag * 4.0f / 3.0f), Vec2(bottomX, baseY));
             // Without a sleeve nothing fills the cloth beside the bust: the side seam narrows above it, towards the armhole.
             const bool bare = !anySleeve && (left || right);
             // Without shoulders the top edge holds the garment up: it has the girth of the body right there.
             const Vec2 pit(left || right ? chest - (bare ? 0.018f : 0.0f) : 0.25f * wear(L.trunk.girthAt(armpitY), s.chestEase), armpitY);
+            // The side seam from a (waist) to z (armhole), in two edges when the front has a bust dart; the back is cut at the
+            // same height so that equal lengths meet.
+            auto sideEdge = [&](const char* side, float sgn, bool up, const Vec2& a, const Vec2& c1, const Vec2& c2, const Vec2& z) {
+                const std::string name = std::string("Side ") + side, top = "Side Top " + std::string(side), wedge = "Bust Dart " + std::string(side);
+                if (bust <= 0.0f) { if (up) o.curve(name.c_str(), c1, c2, z); else o.curve(name.c_str(), c2, c1, a); return; }
+                const BezierCubic2D q(a, c1, c2, z);
+                float lo = 0.0f, hi = 1.0f;
+                for (int k = 0; k < 40; ++k) { const float m = 0.5f * (lo + hi); if (q.evaluate(m).y < bustAt) lo = m; else hi = m; }
+                const float t = 0.5f * (lo + hi);
+                const Vec2 q0 = a + (c1 - a) * t, q1 = c1 + (c2 - c1) * t, q2 = c2 + (z - c2) * t, r0 = q0 + (q1 - q0) * t, r1 = q1 + (q2 - q1) * t, at = r0 + (r1 - r0) * t;
+                const Vec2 tip(sgn * bustTipX, std::max(at.y - 0.5f * drop, bustTop));
+                // Both legs of the dart are equally long: a slanting dart has its upper end a little further out (its lower end
+                // further in would take the width away beside the bust).
+                const Vec2 straight(0.0f, -drop);
+                const float leg = std::max(glm::length(at - tip), glm::length(at + straight - tip));
+                auto level = [&](float y) { return sgn * std::sqrt(std::max(leg * leg - y * y, 1e-6f)) + tip.x - at.x; };
+                const Vec2 upper(level(at.y - tip.y), 0.0f), down(level(at.y - drop - tip.y), -drop);
+                if (up) {
+                    o.curve(name.c_str(), q0 + straight, r0 + down, at + down);
+                    if (drop > 0.0f) { o.line((wedge + " a").c_str(), tip); o.line((wedge + " b").c_str(), at + upper); }
+                    o.curve(top.c_str(), r1 + upper, q2, z);
+                } else {
+                    o.curve(top.c_str(), q2, r1 + upper, at + upper);
+                    if (drop > 0.0f) { o.line((wedge + " b").c_str(), tip); o.line((wedge + " a").c_str(), at + down); }
+                    o.curve(name.c_str(), r0 + down, q0 + straight, a + straight);
+                }
+            };
             auto sideCurve = [&](const char* name, float sgn, bool up) {
                 const Vec2 a(sgn * bottomX, hemY), z(sgn * pit.x, pit.y);
                 if (s.type != "top") {
@@ -564,14 +621,14 @@ inline Draft draft(const Design& s, const BodyLandmarks& L, uint64_t nextId = 1)
                     const float w1 = wide(1.0f / 3.0f), w2 = wide(2.0f / 3.0f);
                     const Vec2 low(sgn * (-5.0f * bottomX + 18.0f * w1 - 9.0f * w2 + 2.0f * pit.x) / 6.0f, hemY + h / 3.0f);
                     const Vec2 full(sgn * (2.0f * bottomX - 9.0f * w1 + 18.0f * w2 - 5.0f * pit.x) / 6.0f, hemY + 2.0f * h / 3.0f);
-                    if (up) o.curve(name, low, full, z); else o.curve(name, full, low, a);
+                    sideEdge(name, sgn, up, a, low, full, z);
                     return;
                 }
                 const float inner = std::min({waist, bottomX, chest});   // drawn in towards the waist
                 const Vec2 ca(sgn * inner, hemY + 0.45f * (pit.y - hemY)), cz(sgn * inner, hemY + 0.70f * (pit.y - hemY));
-                if (up) o.curve(name, ca, cz, z); else o.curve(name, cz, ca, a);
+                sideEdge(name, sgn, up, a, ca, cz, z);
             };
-            sideCurve("Side L", 1.0f, true);
+            sideCurve("L", 1.0f, true);
             // Top edge, from the left armpit over to the right one.
             auto armscye = [&](const char* name, float sgn, const std::string& sleeve, bool up) {
                 const Vec2 a(sgn * pit.x, pit.y), q = shoulderPoint(sleeve), z(sgn * q.x, q.y);
@@ -603,7 +660,7 @@ inline Draft draft(const Design& s, const BodyLandmarks& L, uint64_t nextId = 1)
                 o.line("Shoulder R", Vec2(-q.x, q.y));
                 armscye("Armscye R", -1.0f, s.sleeveRight, false);
             }
-            sideCurve("Side R", -1.0f, false);
+            sideCurve("R", -1.0f, false);
             auto& group = back ? bodiceBack : bodiceFront;
             group = panels(back ? "Bodice Back" : "Bodice Front", o, back, left || right ? "plane" : "wrap", s.type == "top" ? -1.0f : hemY);
             if (!r.error.empty()) return r;
@@ -626,7 +683,7 @@ inline Draft draft(const Design& s, const BodyLandmarks& L, uint64_t nextId = 1)
             bodice.push_back(p);
             }
         }
-        sewSides(bodiceFront, bodiceBack, {"Side L", "Side R", "Shoulder L", "Shoulder R"});
+        sewSides(bodiceFront, bodiceBack, {"Side L", "Side R", "Side Top L", "Side Top R", "Shoulder L", "Shoulder R"});
         // The piece of the front or back that has a given edge (an opened panel is two pieces).
         auto with = [&](const std::vector<pat::Piece>& group, const std::string& edge) -> const pat::Piece& {
             for (const auto& p : group) if (hasEdge(p, edge)) return p;

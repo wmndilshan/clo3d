@@ -13,7 +13,7 @@ Constructs and compiles an explicit LangGraph StateGraph with:
 """
 import asyncio
 import logging
-from typing import Dict, Any, List, Optional, Callable, Awaitable
+from typing import Dict, Any, List, Optional, Callable, Awaitable, Tuple
 
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
@@ -283,7 +283,8 @@ class LangGraphAgent:
     async def _node_generate_plan(self, state: AgentGraphState) -> Dict[str, Any]:
         prompt = state.get("user_prompt", "")
         scene_snapshot = state.get("scene_snapshot", {})
-        available_tools = list(self.tool_registry.list_tools().keys())
+        from python.agent.design_changes import planner_view
+        scene_snapshot, available_tools = planner_view(scene_snapshot, self._open_designs(state), list(self.tool_registry.list_tools().keys()))
 
         # If previous validation failed, include error hints in prompt for retry
         errors = state.get("errors", [])
@@ -317,13 +318,37 @@ class LangGraphAgent:
                 "errors": [f"LLM planning failed: {str(e)}"],
             }
 
+    @staticmethod
+    def _open_designs(state: AgentGraphState) -> Dict[str, Dict[str, Any]]:
+        from python.agent.design_changes import scene_designs
+        st = global_document_store.get(state.get("workspace_id", "ws_default"), state.get("session_id", "default_session"))
+        return scene_designs(state.get("scene_snapshot") or {}, st.document if st else None)
+
+    def _expand_changes(self, plan: List[Any], state: AgentGraphState) -> Tuple[List[Any], List[str]]:
+        """Replaces each change_garment step by its preview and apply; a call that cannot be read is left for a corrected plan."""
+        from python.agent.design_changes import TOOL, expand
+        out, errors = [], []
+        for step in plan:
+            if not isinstance(step, dict) or step.get("tool") != TOOL:
+                out.append(step)
+                continue
+            ok, args, err = self.tool_registry.validate_args(TOOL, step.get("params") or {})
+            try:
+                if not ok:
+                    raise ValueError(err)
+                out += expand(args.model_dump(), self._open_designs(state), (state.get("scene_snapshot") or {}).get("document_path"), state.get("user_prompt", ""))
+            except ValueError as e:
+                errors.append(f"{TOOL}: {e}")
+        return out, errors
+
     async def _node_validate_plan(self, state: AgentGraphState) -> Dict[str, Any]:
-        raw_plan = state.get("raw_plan", [])
+        raw_plan, change_errors = self._expand_changes(state.get("raw_plan", []), state)
         user_id = state.get("user_id", "")
         approved = state.get("approved", False)
 
         validated_steps: List[Dict[str, Any]] = []
-        validation_errors: List[str] = []
+        validation_errors: List[str] = list(change_errors)
+        validated_steps += [{"tool": "change_garment", "params": {}, "valid": False, "error_code": "INVALID_ARGUMENTS", "error": e} for e in change_errors]
 
         for step in raw_plan:
             if not isinstance(step, dict) or "tool" not in step:
@@ -806,6 +831,17 @@ class LangGraphAgent:
                 for k, d in enumerate(designs):
                     asked = [e for r, e in zip(read.designs, read.explicit) if r["type"] == d["type"]]
                     explicit[k] = [x for x in explicit[k] if x not in EASES or any(x in e for e in asked)]
+                    # A property the user's words name and the planner left out ("front fly", the sleeves of a sweatshirt) is still asked for.
+                    same = [(r, e) for r, e in zip(read.designs, read.explicit) if r["type"] == d["type"]]
+                    if len(same) == 1 and sum(x["type"] == d["type"] for x in designs) == 1:
+                        r, e = same[0]
+                        if d.get("fabric") == "cotton_jersey" and "fabric" in e and r["fabric"] == "woven_blouse":
+                            d["fabric"] = r["fabric"]   # "cotton" without a word of jersey or stretch is a woven cloth
+                        for x in r:
+                            if x not in d and x not in EASES and (x in e or x in ("sleeve_left", "sleeve_right", "strap_width")) and not (
+                                    x.startswith("sleeve_") and d.get("shoulders", "both") not in ("both", x[7:])):
+                                d[x] = r[x]
+                                explicit[k].append(x)
             legs = {r["type"]: r["inseam"] for r in (parse_request(text).designs if text.strip() else []) if "inseam" in r}
             for d in designs:   # a planner that names trousers without a length means trousers, not the engine's shortest default
                 if d["type"] in ("trousers", "jumpsuit") and "inseam" not in d:

@@ -21,6 +21,9 @@ CHOICES: Dict[str, Tuple[str, ...]] = {
     "waist_height": ("mid", "high"),
     "waist_finish": ("elastic", "band"),
     "darts": ("none", "waist"),
+    # shaping (Phase 19)
+    "bust_dart": ("auto", "none", "side"),
+    "leg_shape": ("straight", "slim"),
     "cuffs": ("none", "band"),
     "collar": ("none", "stand"),
     "closure": ("none", "zip_back", "zip_front"),
@@ -31,7 +34,7 @@ RANGES: Dict[str, Tuple[float, float]] = {   # clo3d::compose::numericRanges()
     "seat_rise": (0.0, 0.08), "gather": (1.0, 1.5),
 }
 DEFAULTS: Dict[str, float] = {"chest_ease": 0.08, "waist_ease": 0.08, "hip_ease": 0.08, "leg_ease": 0.16, "torso_ease": 0.04, "flare": 0.30, "inseam": 0.10,
-                              "seat_rise": 0.04, "gather": 1.0}
+                              "seat_rise": 0.04, "gather": 1.0, "strap_width": 0.055}
 
 EASES = ("chest_ease", "waist_ease", "hip_ease", "leg_ease", "torso_ease", "seat_rise")
 _BODICE = ("top", "dress", "jumpsuit")
@@ -41,16 +44,25 @@ _LEGS = ("trousers", "jumpsuit")
 # garment word -> type and what the word itself implies
 _GARMENTS: Tuple[Tuple[str, Dict[str, Any]], ...] = (
     (r"play ?suits?|rompers?", {"type": "jumpsuit", "inseam": 0.08}),
+    (r"(?:one|all)[- ](?:piece|in[- ]one)", {"type": "jumpsuit"}),
+    (r"boiler ?suits?|coveralls", {"type": "jumpsuit", "inseam": 0.75, "sleeve_left": "long", "sleeve_right": "long"}),
     (r"jump ?suits?|overalls", {"type": "jumpsuit", "inseam": 0.75}),
     (r"gowns?", {"type": "dress", "length": 1.0}),
     (r"sun ?dress(?:es)?", {"type": "dress", "neckline": "scoop"}),
     (r"dress(?:es)?|frocks?", {"type": "dress"}),
     (r"skirts?", {"type": "skirt"}),
-    (r"shorts", {"type": "trousers", "inseam": 0.10}),
-    (r"trousers|pants|slacks|joggers", {"type": "trousers", "inseam": 0.75}),
+    (r"bermudas?(?: shorts)?", {"type": "trousers", "inseam": 0.33}),
+    (r"shorts|cut-?offs", {"type": "trousers", "inseam": 0.10}),
+    (r"culottes", {"type": "trousers", "inseam": 0.50, "leg_ease": 0.58}),
+    (r"jeans", {"type": "trousers", "inseam": 0.75, "fabric": "denim"}),
+    (r"leggings", {"type": "trousers", "inseam": 0.75, "leg_shape": "slim", "fabric": "cotton_jersey"}),
+    (r"(?:pyjama|pajama|lounge) bottoms", {"type": "trousers", "inseam": 0.75}),
+    (r"trousers|pants|slacks|joggers|chinos|khakis", {"type": "trousers", "inseam": 0.75}),
     (r"tees?|t-?shirts?", {"type": "top", "neckline": "crew", "sleeve_left": "short", "sleeve_right": "short", "fabric": "cotton_jersey"}),
-    (r"tank(?: top)?s?|camisoles?|vests?", {"type": "top", "neckline": "scoop"}),
-    (r"blouses?|shirts?|tunics?|sweaters?|jumpers?", {"type": "top", "sleeve_left": "long", "sleeve_right": "long"}),
+    (r"tube ?tops?", {"type": "top", "shoulders": "none"}),
+    (r"cami(?:sole)?s?", {"type": "top", "neckline": "scoop", "strap_width": 0.03}),
+    (r"tank(?: top)?s?|vests?", {"type": "top", "neckline": "scoop"}),
+    (r"blouses?|shirts?|tunics?|sweaters?|jumpers?|sweatshirts?", {"type": "top", "sleeve_left": "long", "sleeve_right": "long"}),
     (r"tops?|bodices?", {"type": "top"}),
 )
 _COLORS: Dict[str, Tuple[float, float, float]] = {
@@ -76,7 +88,15 @@ _NOT_MADE: Tuple[Tuple[str, str], ...] = (
     (r"cuffs?", "cuffs"), (r"jackets?|coats?|blazers?|hoodies?|cardigans?|waistcoats?", "jackets and coats"),
     (r"bikinis?|swimsuits?|bras?|underwear|lingerie", "swimwear and underwear"),
 )
+# "remove the ...", "no ...", "without ..."
+_NO = r"\b(?:no|without|remove|drop|lose|skip|delete|get rid of|take (?:off|out|away))(?: (?:the|any|an?|its|those|these|all))*(?: more)? "
+# What is wrong with a garment, turned into what is asked for: "too tight" asks for "looser".
+_TOO: Tuple[Tuple[str, str], ...] = (
+    (r"too (?:tight|small|narrow|snug|close)", "looser"), (r"(?:pulls|pulling|digs in|digging in|binds|binding)", "looser"), (r"too (?:loose|big|wide|baggy|large|roomy)", "tighter"),
+    (r"too long", "shorter"), (r"too short", "longer"), (r"too (?:low|deep)", "higher"), (r"too high", "lower"),
+)
 _TO_METRES = {"mm": 0.001, "cm": 0.01, "m": 1.0, "in": 0.0254, "inch": 0.0254, "inches": 0.0254}
+_COUNT = {"a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "eight": 8, "ten": 10}
 _AMOUNT = r"(\d+(?:\.\d+)?)\s*(mm|cm|m|inches|inch|in)\b"
 
 
@@ -96,6 +116,7 @@ def applies(design: Dict[str, Any], prop: str) -> bool:
         "strap_width": t in _BODICE, "chest_ease": t in _BODICE, "flare": t in _SKIRT, "length": t in _SKIRT or t == "top",
         "leg_ease": t in _LEGS, "torso_ease": t == "jumpsuit", "inseam": t in _LEGS, "seat_rise": t in _LEGS, "gather": t in _SKIRT, "darts": t in _SKIRT,
         "cuffs": t in _BODICE, "collar": t in _BODICE, "waist_finish": t in ("skirt", "trousers"), "waist_height": t in ("skirt", "trousers"),
+        "bust_dart": t in _BODICE, "leg_shape": t in _LEGS,
     }.get(prop, True)
 
 
@@ -103,8 +124,15 @@ def default_of(design: Dict[str, Any], prop: str) -> float:
     """The value a property has when the design does not give it (clo3d::compose::parse; legs get ease to sit and squat)."""
     if design.get("type") in _LEGS and prop in ("leg_ease", "hip_ease", "torso_ease"):
         full = float(design.get("inseam", DEFAULTS["inseam"])) >= 0.70
+        if full and design.get("leg_shape") == "slim":
+            return {"leg_ease": 0.28, "hip_ease": 0.16, "torso_ease": 0.06}[prop]
         trousers = design["type"] == "trousers"
         return {"leg_ease": 0.30 if not full else 0.50 if trousers else 0.42, "hip_ease": 0.18 if not full else 0.23 if trousers else 0.20, "torso_ease": 0.06}[prop]
+    if prop == "neck_depth":
+        neck = design.get("neckline", "scoop")
+        return 0.045 if neck == "crew" and design.get("collar") == "stand" else {"crew": 0.07, "v": 0.16, "boat": 0.04}.get(neck, 0.12)
+    if prop == "length":
+        return 0.20 if design.get("type") == "top" else 0.55
     return DEFAULTS.get(prop, 0.0)
 
 
@@ -112,7 +140,7 @@ def _construction(s: str, d: Dict[str, Any]) -> Dict[str, Any]:
     """Construction details a text asks for, where this type of garment has a place for them."""
     t = d["type"]
     a: Dict[str, Any] = {}
-    if re.search(r"\b(?:no|without(?: an?)?) (?:zips?|zippers?|closures?|opening)\b", s):
+    if re.search(_NO + r"(?:\w+ )?(?:zips?|zippers?|closures?|opening)\b", s):
         a["closure"] = "none"
     elif re.search(r"\b(?:zips?|zippers?|zip(?:ped)?[- ](?:up|front|back)|fly)\b", s):
         front = t == "trousers" or re.search(r"\bfront\b[^,.]{0,12}\bzip|\bzip\w*[^,.]{0,24}\bfront\b|\bzip-?up\b", s)
@@ -121,19 +149,31 @@ def _construction(s: str, d: Dict[str, Any]) -> Dict[str, Any]:
         a["gather"] = 1.35
         if t == "skirt":
             a["waist_finish"] = "band"
-    elif t in _SKIRT and re.search(r"\bdarts?\b|\bdarted\b", s):
+    elif t in _SKIRT and re.search(r"(?<!bust )\bdarts?\b|\bdarted\b", s) and not re.search(_NO + r"(?:waist )?darts?\b", s):
         a["darts"] = "waist"
+    if t in _BODICE and re.search(r"\bbust darts?\b|\bdarts? (?:at|over|under|for|to) the bust\b", s):
+        a["bust_dart"] = "none" if re.search(_NO + r"bust darts?\b", s) else "side"
+    if t in _SKIRT and re.search(_NO + r"waist darts?\b", s):
+        a["darts"] = "none"
+    if re.search(_NO + r"darts?\b|\bdartless\b", s):
+        a.update({k: "none" for k in ("darts", "bust_dart") if applies(d, k)})
     if t in ("skirt", "trousers"):
-        if re.search(r"\b(?:waist ?bands?|tailored)\b", s):
+        if re.search(_NO + r"waist ?bands?\b", s):
+            a["waist_finish"] = "elastic"
+        elif re.search(r"\b(?:waist ?bands?|tailored)\b", s) and not re.search(r"\belastic(?:ated)? waist", s):
             a["waist_finish"] = "band"
         elif re.search(r"\belastic(?:ated)?\b|\bpull-on\b", s):
             a["waist_finish"] = "elastic"
         if re.search(r"\bhigh[- ](?:waist(?:ed)?|rise)\b", s):
             a["waist_height"] = "high"
     if t in _BODICE:
-        if re.search(r"\b(?:cuffs?|cuffed)\b", s):
+        if re.search(_NO + r"cuffs?\b", s):
+            a["cuffs"] = "none"
+        elif re.search(r"\b(?:cuffs?|cuffed)\b", s):
             a["cuffs"] = "band"
-        if re.search(r"\b(?:stand(?:-up|ing)?|mandarin|nehru|band|grandad) collars?\b", s):
+        if re.search(_NO + r"(?:[\w-]+ )?collars?\b", s):
+            a["collar"] = "none"
+        elif re.search(r"\b(?:stand(?:-up|ing)?|mandarin|nehru|band|grandad) collars?\b", s):
             a.update(collar="stand", neckline="crew")
     return a
 
@@ -143,7 +183,7 @@ def made_by(designs: List[Dict[str, Any]]) -> set:
     has = lambda k, *v: any(d.get(k) in v for d in designs)
     made = set()
     if has("closure", "zip_back", "zip_front"): made.add("zips")
-    if has("darts", "waist"): made.add("darts")
+    if has("darts", "waist") or has("bust_dart", "side"): made.add("darts")
     if has("cuffs", "band"): made.add("cuffs")
     if has("collar", "stand"): made.add("collars")
     if any(float(d.get("gather", 1.0)) > 1.0 for d in designs): made.add("ruffles and gathers")
@@ -189,7 +229,7 @@ def _attributes(s: str, d: Dict[str, Any], out: DesignRequest) -> Dict[str, Any]
             a["shoulders"] = side
             if not re.search(r"\b(?:left|right)\b", s):
                 out.assumptions.append("One shoulder: the wearer's left, because no side was given.")
-        for words, sleeve in ((r"sleeveless|no sleeves|without sleeves|spaghetti", "none"), (r"cap[- ]sleeved?s?", "cap"),
+        for words, sleeve in ((r"sleeveless|(?:no|without|remove(?: the)?|take off(?: the)?) sleeves|spaghetti", "none"), (r"cap[- ]sleeved?s?", "cap"),
                               (r"(?:elbow|half|3/4|three[- ]quarter)(?:[- ]length)?[- ]sleeved?s?", "elbow"), (r"short[- ]sleeved?s?", "short"),
                               (r"(?:long|full)(?:[- ]length)?[- ]sleeved?s?", "long")):
             m = re.search(rf"\b(?:{words})\b", s)
@@ -200,7 +240,13 @@ def _attributes(s: str, d: Dict[str, Any], out: DesignRequest) -> Dict[str, Any]
             for side in sides:
                 a[side] = sleeve
             break
-        if "spaghetti" in s:
+        bare = re.search(r"\bbare (left|right) shoulder\b", s)
+        only = re.search(r"\bonly (?:the |on the |one )?(left|right) shoulder\b", s)
+        if bare:
+            a["shoulders"] = "left" if bare.group(1) == "right" else "right"
+        elif only:
+            a["shoulders"] = only.group(1)
+        if re.search(r"\b(?:spaghetti|(?:thin|narrow|skinny) (?:shoulder )?straps?)\b", s):
             a["strap_width"] = 0.03
         if a.get("shoulders") in ("left", "right"):   # a sleeve needs its shoulder
             a["sleeve_right" if a["shoulders"] == "left" else "sleeve_left"] = "none"
@@ -214,23 +260,31 @@ def _attributes(s: str, d: Dict[str, Any], out: DesignRequest) -> Dict[str, Any]
             if m:
                 a["length"] = 1.0 if m.group(1) == "long" else 0.42
         for words, flare in ((r"full circle|circle", 1.6), (r"full skirt|full-skirted|twirl[a-z]*|swing[a-z]*|skater|flowing|flowy", 1.0),
-                             (r"flared?|a-?line", 0.6), (r"pencil|straight|column|bodycon", 0.05)):
+                             (r"flared?|a-?line", 0.6), (r"pencil|straight|column|bodycon|sheath", 0.05)):
             if re.search(rf"\b(?:{words})\b", s):
                 a["flare"] = flare
                 break
     if t in _LEGS:
-        for words, inseam in ((r"hot ?pants|very short", 0.06), (r"shorts?(?! sleeve)", 0.10), (r"bermuda|knee[- ]length", 0.33), (r"capri|cropped", 0.50), (r"full[- ]length|ankle[- ]length|long(?! sleeve|-sleeve)", 0.75)):
+        for words, inseam in ((r"bermudas?|knee[- ]length", 0.33), (r"capris?|cropped", 0.50), (r"hot ?pants|very short", 0.06), (r"shorts?(?![- ]*sleev)", 0.10), (r"full[- ]length|ankle[- ]length|long(?! sleeve|-sleeve)", 0.75)):
             if re.search(rf"\b(?:{words})\b", s):
                 a["inseam"] = inseam
                 break
         if re.search(r"\b(?:wide[- ]leg(?:ged)?|palazzo|culottes)\b", s):
             a["leg_ease"] = 0.58
+        if re.search(r"\bstraight[- ]?(?:leg(?:s|ged)?|cut)\b", s):
+            a["leg_shape"] = "straight"
     if t == "top" and re.search(r"\b(?:cropped|crop)\b", s):
         a["length"] = 0.10
     if re.search(r"\b(?:loose|oversized|relaxed|baggy|roomy|boxy)\b", s):
         a.update({k: v for k, v in (("chest_ease", 0.22), ("waist_ease", 0.28), ("hip_ease", 0.28 if t in _LEGS else 0.20), ("leg_ease", 0.58)) if applies(d, k) and k not in a})
-    elif re.search(r"\b(?:fitted|tight|slim|close[- ]fitting|snug|bodycon|skinny)\b", s):
-        a.update({k: v for k, v in (("chest_ease", 0.04), ("waist_ease", 0.04), ("hip_ease", 0.05), ("leg_ease", 0.10)) if applies(d, k) and k not in a})
+    elif re.search(r"\b(?:fitted|tight|slim(?:[- ]fit(?:ting|ted)?)?|close[- ]fitting|snug|bodycon|skinny|tapered|cigarette|drainpipe)\b", s):
+        full = float(a.get("inseam", d.get("inseam", DEFAULTS["inseam"]))) >= 0.70
+        if t in _LEGS and full:
+            a["leg_shape"] = "slim"   # with the least ease a woven leg can squat in
+            if re.search(r"\b(?:skinny|tight)\b", s):
+                out.assumptions.append("The legs are cut slim, not skin-tight: closer than that a cloth without stretch binds when the wearer squats.")
+        legs = (("hip_ease", 0.12), ("leg_ease", 0.22)) if not full else ()
+        a.update({k: v for k, v in (("chest_ease", 0.04), ("waist_ease", 0.04)) + (legs if t in _LEGS else (("hip_ease", 0.05),)) if applies(d, k) and k not in a})
     a.update(_construction(s, d))
     if a.get("cuffs") == "band" and all((a.get(k) or d.get(k, "none")) == "none" for k in ("sleeve_left", "sleeve_right")):
         a.update({k: "long" for k, side in (("sleeve_left", "left"), ("sleeve_right", "right")) if a.get("shoulders", d.get("shoulders", "both")) in ("both", side)})
@@ -277,10 +331,10 @@ def parse_request(text: str) -> DesignRequest:
     # after a dress describes the dress.
     groups: List[Tuple[Dict[str, Any], str]] = []
     lead = ""
-    parts = re.split(r"(,|;|\.\s|\band\b|\bwith\b|\bover\b|\bplus\b|\bpaired\b|\bworn\b)", s)
+    parts = re.split(r"(,|;|\.\s|\band\b|\bwith\b|\bover\b|\bplus\b|\bpaired\b|\bworn\b|\binto\b)", s)
     joiner = ""
     for part in parts:
-        if re.fullmatch(r",|;|\.\s|and|with|over|plus|paired|worn", part):
+        if re.fullmatch(r",|;|\.\s|and|with|over|plus|paired|worn|into", part):
             joiner = part
             continue
         found = _garment_in(part)
@@ -321,6 +375,16 @@ def parse_change(text: str, design: Dict[str, Any]) -> Tuple[Dict[str, Any], Lis
     """Changes to an existing design ("make it 5 cm longer", "looser", "add long sleeves", "make it navy"): the changed
     properties only, and what cannot be made. Empty when the text asks for no change it can read."""
     s = " " + re.sub(r"\s+", " ", text.lower())[:2000].strip() + " "
+    for wrong, wanted in _TOO:
+        s = re.sub(rf"\b(?:{wrong})\b", wanted, s)
+    s = re.sub(r"\bskinnier\b", "slimmer", s)
+    s = re.sub(r"\btake (?:(?:it|them|the \w+) )?in\b", "tighter", s)
+    s = re.sub(r"\blet (?:(?:it|them|the \w+) )?out\b", "looser", s)
+    s = re.sub(r"\b(" + "|".join(_COUNT) + r") (centi|milli)met(?:re|er)s?\b", lambda m: f"{_COUNT[m.group(1)]} {m.group(2)[0]}m", s)
+    s = re.sub(r"\badd (" + _AMOUNT + r")(?= (?:to|of|at|on)\b)", lambda m: "longer by " + m.group(1), s) if re.search(r"\b(?:sleeves?|hems?|legs?|length)\b", s) else s
+    s = re.sub(r"\braise the waist(?:line)?\b", "high waist", s)
+    s = re.sub(r"\b(?:to|reach|reaches|down to|touch) (?:the |my |her |his |their )?(ankle|knee|floor)s?\b", r"\1 length", s)
+    s = re.sub(r"\btake (" + _AMOUNT + r") off\b|\bcut (" + _AMOUNT + r") off\b", lambda m: "shorter by " + (m.group(1) or m.group(4)), s)
     note = DesignRequest()
     a = _attributes(s, design, note)
     t = design["type"]
@@ -333,7 +397,10 @@ def parse_change(text: str, design: Dict[str, Any]) -> Tuple[Dict[str, Any], Lis
     if re.search(r"\b(?:longer|lengthen|shorter|shorten)\b", s):
         sign = 1.0 if re.search(r"\b(?:longer|lengthen)\b", s) else -1.0
         order = CHOICES["sleeve_left"]
-        if re.search(r"\bsleeves?\b", s) and t in _BODICE:
+        if t == "jumpsuit" and re.search(r"\b(?:torso|body|upper part)\b", s):
+            change("torso_ease", sign * 0.03, default_of(design, "torso_ease"))
+            a.pop("inseam", None)
+        elif re.search(r"\bsleeves?\b", s) and t in _BODICE:
             for side in ("sleeve_left", "sleeve_right"):
                 i = order.index(design.get(side, "none"))
                 if i > 0:
@@ -343,19 +410,29 @@ def parse_change(text: str, design: Dict[str, Any]) -> Tuple[Dict[str, Any], Lis
         elif t in _LEGS:
             change("inseam", sign * (amount or 0.08), 0.10)
         else:
-            change("length", sign * (amount or 0.08), 0.20 if t == "top" else 0.55)
+            change("length", sign * (amount or 0.08), default_of(design, "length"))
     if re.search(r"\b(?:looser|roomier|bigger|wider|more (?:room|ease))\b", s) or re.search(r"\b(?:tighter|slimmer|closer|smaller|narrower|less ease)\b", s):
         sign = 1.0 if re.search(r"\b(?:looser|roomier|bigger|wider|more (?:room|ease))\b", s) else -1.0
-        named = [p for words, p in (("chest|bust|bodice", "chest_ease"), ("waist", "waist_ease"), ("hips?", "hip_ease"), ("legs?|thighs?", "leg_ease"), ("torso|body length", "torso_ease"), ("hem", "flare"))
+        named = [p for words, p in (("chest|bust|bodice", "chest_ease"), ("waist", "waist_ease"), ("hips?", "hip_ease"), ("legs?|thighs?", "leg_ease"), ("torso|body length", "torso_ease"), ("seat|bottom|behind|crotch", "seat_rise"), ("hem", "flare"))
                  if re.search(rf"\b(?:{words})\b", s)]
-        for p in named or ["chest_ease", "waist_ease", "hip_ease", "leg_ease"]:
+        if (t in _LEGS and sign < 0 and re.search(r"\bslimmer\b", s) and (not named or named == ["leg_ease"]) and design.get("leg_shape") != "slim"
+                and float(design.get("inseam", DEFAULTS["inseam"])) >= 0.70 and "leg_ease" not in design):
+            a["leg_shape"] = "slim"   # the drafted slim leg, not only less width at the thigh
+            wanted_of = []
+        else:
+            wanted_of = named or ["chest_ease", "waist_ease", "hip_ease", "leg_ease"]
+        for p in wanted_of:
             if applies(design, p):
-                change(p, sign * (0.2 if p == "flare" else 0.03 if p == "torso_ease" else 0.05), default_of(design, p))
+                change(p, sign * (0.2 if p == "flare" else 0.03 if p == "torso_ease" else 0.02 if p == "seat_rise" else 0.05), default_of(design, p))
     if t in _SKIRT and re.search(r"\b(?:fuller|more flare|flarier|more flared)\b", s):
         change("flare", 0.3, DEFAULTS["flare"])
-    if t in _BODICE and re.search(r"\b(?:lower|deeper)\b[^,.]{0,12}\bneck", s):
-        change("neck_depth", 0.04, 0.12)
-    if t in _BODICE and re.search(r"\b(?:higher)\b[^,.]{0,12}\bneck", s):
-        change("neck_depth", -0.04, 0.12)
+    if t in _SKIRT and re.search(r"\b(?:less (?:flare|flared|full|fullness|volume)|narrower hem)\b", s):
+        change("flare", -0.2, DEFAULTS["flare"])
+    if t in _BODICE and re.search(r"\b(?:lower|deeper)\b[^,.]{0,12}\bneck|\bneck\w*[^,.]{0,12}\b(?:lower|deeper)\b", s):
+        change("neck_depth", 0.04, default_of(design, "neck_depth"))
+    if t in _BODICE and re.search(r"\b(?:flattened|flattens|squashed|squashes|more shap(?:e|ing))\b", s) and re.search(r"\b(?:bust|chest)\b", s):
+        a["bust_dart"] = "side"
+    if t in _BODICE and re.search(r"\b(?:higher)\b[^,.]{0,12}\bneck|\bneck\w*[^,.]{0,12}\bhigher\b", s):
+        change("neck_depth", -0.04, default_of(design, "neck_depth"))
     changed = {k: v for k, v in a.items() if design.get(k) != v}
     return changed, note.assumptions + [f"not available: {n}" for n in unsupported(s) if n not in made_by([{**design, **a}])]

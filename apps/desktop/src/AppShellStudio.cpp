@@ -408,7 +408,7 @@ void AppShell::renderTopAppBar(GLFWwindow* window) {
         ImGui::BulletText("Ctrl+J: chat with the assistant");
         ImGui::BulletText("Ctrl+K: search every command");
         ImGui::Separator();
-        ImGui::TextDisabled("Fabric physics are estimated presets, not lab-measured.");
+        ImGui::TextDisabled("Fabric physics are estimated unless a fabric carries a lab record.");
         ImGui::EndMenu();
     }
     renderModeSwitcher();
@@ -802,6 +802,8 @@ void AppShell::submitAgentRequest(const std::string& prompt, bool approved) {
         snap["construction_fingerprint"] = d.construction.fingerprintHex;
         snap["dirty"] = session_->documentDirty();
         if (d.garmentKind == "pattern" && d.pattern.design.is_object()) snap["design"] = d.pattern.design;
+        for (const auto& i : d.instances)   // an outfit: its designed garments by id
+            if (i.garment.garmentKind == "pattern" && i.garment.pattern.design.is_object()) snap["designs"][i.instanceId] = i.garment.pattern.design;
         if (!session_->documentPath().empty()) snap["document_path"] = session_->documentPath();
     }
     nlohmann::json request = {{"prompt", prompt},
@@ -1640,7 +1642,7 @@ void AppShell::renderObjectBrowser() {
                     if (p.fabricId == f.id || (p.fabricId.empty() && i == 0)) ++uses;   // no own fabric: the default one
                 for (const auto& inst : d.instances)
                     if (inst.fabricId == f.id) ++uses;
-                const std::string sub = f.physical.presetId + (uses ? "  -  used " + std::to_string(uses) + "x" : "  -  not used yet") +
+                const std::string sub = f.physical.presetId + (f.physical.measurement.is_object() ? "  -  " + fabricOrigin(f.physical) : "") + (uses ? "  -  used " + std::to_string(uses) + "x" : "  -  not used yet") +
                                         (f.visual.textureAsset.empty() ? "" : "  -  textured");
                 ImGui::PushID(static_cast<int>(i));
                 const RowResult r = listRow("##fabric", nullptr, toVec4(f.visual.color), f.name.c_str(), sub.c_str(),
@@ -1689,9 +1691,9 @@ void AppShell::renderObjectBrowser() {
                     }
                     ImGui::EndCombo();
                 }
-                ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextDisabled("Physics come from an estimated preset, not a lab measurement.");
-                ImGui::PopTextWrapPos();
+                ImGui::Spacing();
+                caption("MEASURED PROPERTIES");
+                measuredFabric_.render(*sel, [&](const nlohmann::json& cmd) { runDesignCommand(cmd); });
             }
         } else {
             caption("Fabric of the selected garment");

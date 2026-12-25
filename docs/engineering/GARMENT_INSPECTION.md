@@ -15,6 +15,8 @@ The inspector reads a fitted garment and lists what is wrong, on which piece, wh
 | `SHARP_FOLDS` | edges folded by more than 120 degrees | 3 % | - |
 | `NOT_SETTLED` | the fit reached its step limit while the cloth still moved | yes | - |
 
+A finding names the property that acts on it (`adjust.property`, with a direction or, for a property with named values, the `choice`), and other properties worth trying next (`adjust.alternatives`). Since Phase 19 a front that is stretched lengthwise over the chest leads to `bust_dart: side`, and legs that are tight at the seat also to `seat_rise`. The assistant tries the first, and the next only if the first does not help.
+
 The 4 mm and 10 % levels are the registered garments' fit gates. The others are engineering choices, not physical limits.
 
 `penalty` is a weighted sum of these measures. It exists only to say which of two versions of the same design fits better. Its value has no meaning on its own and must not be compared between garments.

@@ -143,7 +143,7 @@ DESIGN_COMMAND_OPS = (
     "move_vertex", "insert_vertex", "remove_vertex", "set_edge_curve", "rename_edge",
     "set_seam_allowance", "add_notch", "remove_notch", "add_internal_line", "remove_internal_line", "set_grainline", "set_band_edge",
     "add_seam", "remove_seam", "set_edge_facing", "set_piece_layers", "set_placement", "set_fit_pose",
-    "create_fabric", "update_fabric_visual", "update_fabric_physical", "rename_fabric", "delete_fabric", "assign_fabric",
+    "create_fabric", "update_fabric_visual", "update_fabric_physical", "set_fabric_measurement", "rename_fabric", "delete_fabric", "assign_fabric",
     "set_scene",
     "compose_garment",   # phase 17: the whole pattern drafted from a design description (GarmentComposer.h)
     # outfits (schema v4): garments of an outfit document
@@ -310,6 +310,16 @@ class ListGarmentStylesInput(BaseModel):
     pass
 
 
+class ListFabricRecordsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CheckFabricRecordInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    record_id: str = Field(..., min_length=1, max_length=120, description="id from list_fabric_records")
+    preset: str = Field("woven_blouse", description="estimated preset for the values the record does not have")
+
+
 class InspectOutfitInput(BaseModel):
     path: Optional[str] = Field(None, description="Optional saved outfit document path; defaults to the active session document")
 
@@ -349,7 +359,7 @@ class GarmentDesignSpec(BaseModel):
     chest_ease: Optional[float] = Field(None, ge=0.0, le=0.40)
     waist_ease: Optional[float] = Field(None, ge=0.0, le=0.60)
     hip_ease: Optional[float] = Field(None, ge=0.0, le=0.40)
-    leg_ease: Optional[float] = Field(None, ge=0.08, le=0.60, description="room at thigh and knee: 0.10 slim (binds in a squat), 0.50 default for full-length trousers (room to squat), 0.58 wide")
+    leg_ease: Optional[float] = Field(None, ge=0.08, le=0.60, description="room at thigh and knee: 0.50 default for full-length trousers, 0.28 default of leg_shape slim, 0.58 wide; below 0.22 a woven leg binds in a squat")
     torso_ease: Optional[float] = Field(None, ge=0.0, le=0.12, description="jumpsuit: extra length from shoulder to crotch, metres")
     length: Optional[float] = Field(None, ge=0.10, le=1.10, description="skirt or dress: waist to hem (0.42 mini, 0.58 knee, 0.80 midi, 1.0 maxi); top: below the waist")
     inseam: Optional[float] = Field(None, ge=0.05, le=0.80, description="crotch to hem; always give it for trousers and jumpsuits: 0.10 shorts, 0.75 full length")
@@ -357,6 +367,8 @@ class GarmentDesignSpec(BaseModel):
     # Construction. Left out: chosen for the garment and its cloth, with the reason in the answer.
     waist_height: Optional[Literal["mid", "high"]] = Field(None, description="skirt, trousers: waist at the hip bones or at the natural waist")
     waist_finish: Optional[Literal["elastic", "band"]] = Field(None, description="skirt, trousers: held by its edge, or a double waistband")
+    bust_dart: Optional[Literal["auto", "none", "side"]] = Field(None, description="top, dress, jumpsuit: darts from the side seams to the bust; auto cuts them in woven cloth where the bust needs the length")
+    leg_shape: Optional[Literal["straight", "slim"]] = Field(None, description="full-length trousers and jumpsuits: slim is close at the thigh and tapered to the hem, with room to squat; prefer it to a small leg_ease")
     darts: Optional[Literal["none", "waist"]] = Field(None, description="dress, skirt: waist darts, front and back; not together with gathers")
     gather: Optional[float] = Field(None, ge=1.0, le=1.5, description="dress, or skirt with a band: waist edge of the skirt cut this many times as long and gathered")
     cuffs: Optional[Literal["none", "band"]] = Field(None, description="sleeves gathered into a double cuff")
@@ -367,6 +379,30 @@ class GarmentDesignSpec(BaseModel):
     bottom_fabric: Optional[str] = None
     color: Optional[list[float]] = Field(None, min_length=3, max_length=3, description="[r, g, b], 0-1")
     bottom_color: Optional[list[float]] = Field(None, min_length=3, max_length=3)
+
+
+    @field_validator("waist_height", mode="before")
+    @classmethod
+    def _natural_waist(cls, v: Any) -> Any:
+        return "mid" if v in ("natural", "normal", "regular") else v
+
+
+class GarmentDesignChanges(GarmentDesignSpec):
+    """Only the properties that change, with their new values; every other property of the garment stays as it is."""
+    type: Optional[Literal["top", "dress", "skirt", "trousers", "jumpsuit"]] = Field(None, description="only to make another kind of garment of it")
+
+
+class ChangeGarmentInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    changes: GarmentDesignChanges
+    garment: Optional[str] = Field(None, max_length=8, description="Outfits: which garment, a key of the scene's 'designs' (g1, g2, ...)")
+
+    @field_validator("changes")
+    @classmethod
+    def _something(cls, v: GarmentDesignChanges) -> GarmentDesignChanges:
+        if not v.model_dump(exclude_none=True):
+            raise ValueError("name at least one property to change")
+        return v
 
 
 _CLIPS = Literal["Walk", "Jump", "Squat", "Spin", "Dance step", "Dance mandiya", "Dance turn", "Moonwalk", "Pop hits", "Pose point", "Toe stand"]
@@ -869,6 +905,30 @@ class ToolRegistry:
             engine_timeout_s=60.0,
         ))
         self.register(ToolDefinition(
+            name="list_fabric_records",
+            description="List the laboratory fabric records that come with the application (id, name, construction, data origin). "
+                        "Use one with the design command {op: set_fabric_measurement, fabric, record: <id>}; record null returns to the preset",
+            category=ToolPermission.READ_ONLY,
+            input_schema=ListFabricRecordsInput,
+            is_real_python=False,
+            requires_engine=True,
+            has_engine_bridge=True,
+            side_effects=False,
+            engine_timeout_s=60.0,
+        ))
+        self.register(ToolDefinition(
+            name="check_fabric_record",
+            description="What the simulation takes from a fabric record: each value with its source (measured, derived, estimated), "
+                        "contradictions in the record, and simulated strip tests beside its readings. Not a validation of a garment",
+            category=ToolPermission.READ_ONLY,
+            input_schema=CheckFabricRecordInput,
+            is_real_python=False,
+            requires_engine=True,
+            has_engine_bridge=True,
+            side_effects=False,
+            engine_timeout_s=120.0,
+        ))
+        self.register(ToolDefinition(
             name="inspect_outfit",
             description="Inspect an outfit document: its garments (instance id, style, generator-controlled or editable pattern, "
                         "layer, visibility, fabric, placement, parameters, conversion capability), fabric library, scene and issues",
@@ -926,6 +986,20 @@ class ToolRegistry:
             side_effects=True,
             engine_timeout_s=7200.0,
         ))
+        # What a planner writes to change a designed garment. The agent turns it into preview_design_command and
+        # apply_design_command (python/agent/design_changes.py), so there is one way documents are changed and approved.
+        self.register(ToolDefinition(
+            name="change_garment",
+            description="Change the designed garment that is open (the scene's 'design', or one of 'designs'): give only the properties that change. "
+                        "Shown first, applied after approval, undoable",
+            category=ToolPermission.READ_ONLY,
+            input_schema=ChangeGarmentInput,
+            is_real_python=False,
+            requires_engine=True,
+            has_engine_bridge=False,
+            side_effects=False,
+            engine_timeout_s=120.0,
+        ))
         self.register(ToolDefinition(
             name="improve_garment_fit",
             description="Fit and inspect the active garment, find design changes that measurably improve the fit and propose them. Changes nothing: "
@@ -974,6 +1048,8 @@ ENGINE_OPERATION = {
     "apply_design_command": "document_apply_command",
     "apply_fit_proposal": "document_apply_command",
     "list_garment_styles": "garment_library",
+    "list_fabric_records": "fabric_records",
+    "check_fabric_record": "fabric_measurement_check",
     "inspect_outfit": "document_outfit_view",
     "explain_outfit_build": "document_outfit_plan",
 }
