@@ -22,14 +22,18 @@ python/jobs/progress.py::ProgressModel) or explicitly INDETERMINATE
 (no progress events beyond started/completed/failed/cancelled) — never a
 fabricated percentage.
 """
+import asyncio
 import inspect
+import logging
 import uuid
 import time
 from enum import Enum
-from typing import Dict, Any, Optional, Callable, Awaitable
+from typing import Dict, Any, Optional, Callable, Awaitable, Set
 from pydantic import BaseModel, Field
 
 from python.jobs.progress import ProgressModel
+
+logger = logging.getLogger(__name__)
 
 
 class JobStatus(str, Enum):
@@ -61,6 +65,24 @@ class JobManager:
     def __init__(self):
         self.jobs: Dict[str, JobInfo] = {}
         self._progress_models: Dict[str, ProgressModel] = {}
+        self._tasks: Set[asyncio.Task] = set()
+
+    def start_job(self, job_id: str, async_func, broadcast_cb=None) -> asyncio.Task:
+        """Runs execute_job in the background. The event loop keeps only a weak reference to a task, so an unreferenced
+        one can disappear before it finishes (leaving its job RUNNING forever): this manager holds it until done."""
+        task = asyncio.create_task(self.execute_job(job_id, async_func, broadcast_cb))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    @staticmethod
+    async def _notify(broadcast_cb, event: Dict[str, Any]) -> None:
+        """Tells listeners about a job. A listener that fails must not change what happened to the job."""
+        if broadcast_cb:
+            try:
+                await broadcast_cb(event)
+            except Exception:
+                logger.exception("job notification failed: %s", event.get("event"))
 
     def create_job(self, tool_name: str, workspace_id: Optional[str] = None,
                     user_id: Optional[str] = None) -> JobInfo:
@@ -107,8 +129,7 @@ class JobManager:
             # CANCELLING job would never satisfy a client polling for a
             # terminal status.
             self._finalize_cancelled(job, broadcast_cb)
-            if broadcast_cb:
-                await broadcast_cb({"event": "job.cancelled", "job_id": job_id})
+            await self._notify(broadcast_cb, {"event": "job.cancelled", "job_id": job_id})
             return
         if job.status != JobStatus.QUEUED:
             return
@@ -117,8 +138,7 @@ class JobManager:
         progress = self._progress_models[job_id]
         progress.current_stage = "RUNNING"
         progress.started_at = time.time()
-        if broadcast_cb:
-            await broadcast_cb({"event": "job.started", "job_id": job_id, "progress": progress.to_dict()})
+        await self._notify(broadcast_cb, {"event": "job.started", "job_id": job_id, "progress": progress.to_dict()})
 
         def _is_cancelled() -> bool:
             return self.is_cancelled(job_id)
@@ -144,16 +164,19 @@ class JobManager:
             # while async_func was running (checked one more time here).
             if _is_cancelled() or (isinstance(res, dict) and res.get("cancelled")):
                 self._finalize_cancelled(job, broadcast_cb)
-                if broadcast_cb:
-                    await broadcast_cb({"event": "job.cancelled", "job_id": job_id})
+                await self._notify(broadcast_cb, {"event": "job.cancelled", "job_id": job_id})
                 return
 
             job.status = JobStatus.COMPLETED
             job.result = res
             job.updated_at = time.time()
             progress.current_stage = "COMPLETED"
-            if broadcast_cb:
-                await broadcast_cb({"event": "job.completed", "job_id": job_id, "result": res})
+            await self._notify(broadcast_cb, {"event": "job.completed", "job_id": job_id, "result": res})
+        except asyncio.CancelledError:
+            # The service is stopping: the job did not finish, and must not look as if it were still running.
+            if job.status not in TERMINAL_STATUSES:
+                self._finalize_cancelled(job, broadcast_cb)
+            raise
         except Exception as e:
             if _is_cancelled():
                 self._finalize_cancelled(job, broadcast_cb)
@@ -162,8 +185,7 @@ class JobManager:
             job.error = str(e)
             job.updated_at = time.time()
             progress.current_stage = "FAILED"
-            if broadcast_cb:
-                await broadcast_cb({"event": "job.failed", "job_id": job_id, "error": str(e)})
+            await self._notify(broadcast_cb, {"event": "job.failed", "job_id": job_id, "error": str(e)})
 
     def _finalize_cancelled(self, job: JobInfo, broadcast_cb=None) -> None:
         # A job that has reached CANCELLED must never be overwritten again.

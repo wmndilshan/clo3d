@@ -47,6 +47,29 @@ TOOL_PERMISSIONS: Dict[str, ToolPermission] = {
     "create_design_project": ToolPermission.MUTATING,
     "create_colorway": ToolPermission.MUTATING,
     "create_collection": ToolPermission.MUTATING,
+    # Garment engineering analysis on the production C++ engine (read-only for
+    # the project; fit and motion runs are compute-heavy, so LONG_RUNNING).
+    "list_simulation_garments": ToolPermission.READ_ONLY,
+    "fit_garment_on_avatar": ToolPermission.LONG_RUNNING,
+    "analyze_garment_motion": ToolPermission.LONG_RUNNING,
+    # Unified design commands on editable pattern documents (preview is read-only; apply needs approval).
+    "inspect_garment_pattern": ToolPermission.READ_ONLY,
+    "preview_design_command": ToolPermission.READ_ONLY,
+    "apply_design_command": ToolPermission.MUTATING,
+    "render_garment_document": ToolPermission.LONG_RUNNING,
+    # Outfits (phase 12): library and outfit view are read-only; outfit edits go through apply_design_command.
+    "list_garment_styles": ToolPermission.READ_ONLY,
+    "inspect_outfit": ToolPermission.READ_ONLY,
+    "explain_outfit_build": ToolPermission.READ_ONLY,   # phase 13: outfit pose / transfer / settings, no fit
+    # Persistent GarmentDocument lifecycle & human-approved design edits (Phase 10).
+    "create_garment_document": ToolPermission.MUTATING,
+    "open_garment_document": ToolPermission.MUTATING,
+    "inspect_garment_document": ToolPermission.READ_ONLY,
+    "preview_garment_design_change": ToolPermission.READ_ONLY,
+    "apply_garment_design_change": ToolPermission.MUTATING,
+    "save_garment_document": ToolPermission.MUTATING,
+    "undo_garment_document_change": ToolPermission.MUTATING,
+    "compare_garment_revisions": ToolPermission.READ_ONLY,
 }
 
 

@@ -51,7 +51,7 @@ out vec4 FragColor;
 uniform vec3 u_BaseColor;      // sRGB
 uniform float u_Roughness;
 uniform float u_Sheen;
-uniform int u_Mode;            // 0 cloth, 1 skin, 2 normals, 3 flat colour (wireframe)
+uniform int u_Mode;            // 0 cloth, 1 skin, 2 normals, 3 flat colour (wireframe), 4 measured value (vTexCoord.x, 0-1) as colour
 uniform vec3 u_CameraPos;
 uniform vec3 u_KeyDir;         // towards the key light
 uniform vec3 u_KeyColor;       // linear radiance
@@ -80,6 +80,12 @@ uniform vec4 u_SareeOptions;   // pallu design, symmetry, show borders, show mot
 uniform sampler2D u_FabricTexture;   // optional fabric texture (render-only), sRGB
 uniform int u_HasTexture;      // 0 none, 1 multiply albedo by the texture sampled in pattern space
 uniform vec2 u_TextureXform;   // repeat size (m), rotation (radians)
+// Studio rendering (StudioPass.h). 0: none of it is evaluated.
+uniform int u_Studio;
+uniform sampler2DShadow u_KeyMap;    // depth from the key light
+uniform sampler2DShadow u_SkyMap;    // depth from above: how much of the sky a point sees
+uniform mat4 u_KeyViewProj, u_SkyViewProj;
+uniform vec2 u_ShadowRadii;          // filter radii in the two maps (texture coordinates)
 
 const float PI = 3.14159265;
 
@@ -114,6 +120,39 @@ vec3 applyWeave(vec3 albedo, vec2 uv) {
     vec3 a = mix(albedo, weftColor, 0.45 * s * weft);
     float slub = valueNoise(vec2(uv.x * 140.0, uv.y * 9.0)) * 0.65 + valueNoise(vec2(uv.x * 420.0, uv.y * 30.0)) * 0.35;
     return a * (1.0 + 0.55 * s * (slub - 0.5));
+}
+
+// Thread relief in pattern space: tilts the normal by the slope of the weave's height, only where a repeat covers enough
+// pixels to be seen (the same fade as applyWeave).
+vec3 weaveNormal(vec3 N, vec2 uv) {
+    if (u_WeaveType == 0 || u_WeaveStrength <= 0.0) return N;
+    vec2 p = uv * (1000.0 / max(u_WeaveScale, 0.05));
+    float detail = 1.0 - smoothstep(0.12, 0.30, max(fwidth(p.x), fwidth(p.y)));
+    if (detail <= 0.0) return N;
+    vec2 a = 2.0 * PI * p, slope;
+    if (u_WeaveType == 1) slope = vec2(sin(a.x), 0.35 * sin(2.0 * a.y));
+    else if (u_WeaveType == 3) slope = vec2(sin(a.x) * cos(a.y), cos(a.x) * sin(a.y));
+    else slope = vec2(0.5 * sin(0.5 * (a.x + a.y)));
+    // Directions of increasing u and v on the surface.
+    vec3 dx = dFdx(vWorldPos), dy = dFdy(vWorldPos);
+    vec2 ux = dFdx(uv), uy = dFdy(uv);
+    vec3 T = cross(dy, N) * ux.x + cross(N, dx) * uy.x, B = cross(dy, N) * ux.y + cross(N, dx) * uy.y;
+    float s = max(dot(T, T), dot(B, B));
+    if (s <= 0.0) return N;
+    return normalize(N + 0.9 * min(u_WeaveStrength, 1.0) * detail * inversesqrt(s) * (T * slope.x + B * slope.y));
+}
+const vec2 kDisc[16] = vec2[16](vec2(-0.942, -0.399), vec2(0.946, -0.769), vec2(-0.094, -0.929), vec2(0.345, 0.294), vec2(-0.916, 0.458), vec2(-0.815, -0.879),
+    vec2(-0.383, 0.277), vec2(0.975, 0.756), vec2(0.443, -0.975), vec2(0.537, -0.474), vec2(-0.265, -0.418), vec2(0.792, 0.191), vec2(-0.242, 0.997), vec2(-0.814, 0.914),
+    vec2(0.199, 0.786), vec2(0.144, -0.141));
+// Share of the light that reaches the point (percentage-closer filtering over a disc turned per pixel).
+float lightReaching(sampler2DShadow map, mat4 viewProj, float radius, vec3 P) {
+    vec3 c = (viewProj * vec4(P, 1.0)).xyz * 0.5 + 0.5;
+    if (any(lessThan(c, vec3(0.0))) || any(greaterThan(c, vec3(1.0)))) return 1.0;
+    float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    mat2 R = mat2(cos(turn), sin(turn), -sin(turn), cos(turn));
+    float lit = 0.0;
+    for (int i = 0; i < 16; ++i) lit += texture(map, vec3(c.xy + R * kDisc[i] * radius, c.z));
+    return lit / 16.0;
 }
 
 vec3 srgbToLinear(vec3 c) { return pow(c, vec3(2.2)); }
@@ -156,7 +195,7 @@ vec3 clothLight(vec3 albedo, vec3 N, vec3 V, vec3 L, vec3 radiance) {
     float NdotL = dot(N, L);
     float diffuse = clamp((NdotL + 0.15) / 1.15, 0.0, 1.0);
     // Fabric sheen: grazing-angle forward scattering from fibres.
-    float sheen = u_Sheen * pow(1.0 - max(dot(N, V), 0.0), 4.0) * clamp(NdotL + 0.3, 0.0, 1.0);
+    float sheen = u_Sheen * pow(1.0 - min(abs(dot(N, V)), 1.0), 4.0) * clamp(NdotL + 0.3, 0.0, 1.0);
     vec3 spec = 0.25 * specularLobe(N, V, L, max(u_Roughness, 0.5), 0.04);
     return radiance * (albedo * diffuse + vec3(sheen) * mix(albedo, vec3(1.0), 0.5) + spec);
 }
@@ -288,8 +327,21 @@ void main() {
     vec3 V = normalize(u_CameraPos - vWorldPos);
     vec3 albedo = srgbToLinear(u_BaseColor);
     vec3 color;
-    if (u_Mode == 1) {
-        color = skinLight(albedo, N, V, normalize(u_KeyDir), u_KeyColor) +
+    vec3 keyColor = u_KeyColor;
+    float sky = 1.0;
+    if (u_Studio == 1) {
+        // Offsets along the normal keep a surface from shading itself; the sky map's filter is wide, so its offset is too.
+        vec3 G = dot(N, V) < 0.0 ? -N : N;
+        keyColor *= lightReaching(u_KeyMap, u_KeyViewProj, u_ShadowRadii.x, vWorldPos + 0.004 * (dot(N, u_KeyDir) < 0.0 ? -N : N));
+        sky = mix(0.30, 1.0, lightReaching(u_SkyMap, u_SkyViewProj, u_ShadowRadii.y, vWorldPos + 0.012 * G + vec3(0.0, 0.006, 0.0)));
+        if (u_Mode == 0) N = weaveNormal(N, vTexCoord);
+    }
+    if (u_Mode == 4) {   // grey (0) - yellow (0.5) - red (1), lit like plain cloth
+        float t = clamp(vTexCoord.x, 0.0, 1.0);
+        albedo = srgbToLinear(t < 0.5 ? mix(vec3(0.72, 0.76, 0.80), vec3(0.98, 0.80, 0.15), t * 2.0) : mix(vec3(0.98, 0.80, 0.15), vec3(0.80, 0.05, 0.08), t * 2.0 - 1.0));
+        color = albedo * keyColor * (0.35 + 0.65 * max(dot(N, normalize(u_KeyDir)), 0.0)) + albedo * u_FillColor;
+    } else if (u_Mode == 1) {
+        color = skinLight(albedo, N, V, normalize(u_KeyDir), keyColor) +
                 skinLight(albedo, N, V, normalize(u_FillDir), u_FillColor);
     } else {
         float zari = 0.0;
@@ -310,22 +362,27 @@ void main() {
             if (u_ClothPattern == 2) m = max(m, aaBand(fract(r.y / period), 0.0, w));
             albedo = mix(albedo, srgbToLinear(u_ClothPatternColor), m);
         }
-        color = clothLight(albedo, N, V, normalize(u_KeyDir), u_KeyColor) +
+        color = clothLight(albedo, N, V, normalize(u_KeyDir), keyColor) +
                 clothLight(albedo, N, V, normalize(u_FillDir), u_FillColor);
         if (zari > 0.0) {
             // Metallic gold-like response: tinted specular (F0 from the zari colour), lower roughness.
             vec3 zl = srgbToLinear(u_SareeZari);
             float zr = 0.32;
-            vec3 spec = specularLobe(N, V, normalize(u_KeyDir), zr, 0.9) * u_KeyColor + specularLobe(N, V, normalize(u_FillDir), zr, 0.9) * u_FillColor;
+            vec3 spec = specularLobe(N, V, normalize(u_KeyDir), zr, 0.9) * keyColor + specularLobe(N, V, normalize(u_FillDir), zr, 0.9) * u_FillColor;
             color += zari * zl * (1.6 * spec + 0.25 * mix(u_GroundColor, u_SkyColor, N.y * 0.5 + 0.5));
         }
     }
     float hemi = N.y * 0.5 + 0.5;
-    vec3 ambient = mix(u_GroundColor, u_SkyColor, hemi);
+    vec3 ambient = mix(u_GroundColor, u_SkyColor, hemi) * sky;
     color += albedo * ambient;
-    // Rim: Fresnel-weighted sky reflection at grazing angles.
-    float fres = pow(1.0 - max(dot(N, V), 0.0), 5.0);
-    color += u_RimStrength * fres * u_SkyColor * (u_Mode == 1 ? vec3(1.0, 0.85, 0.75) : vec3(1.0));
+    // Studio: a weak light at the camera, so that cloth in full shade (dark colours seen from behind) still shows its folds.
+    if (u_Studio == 1 && u_Mode == 0) color += albedo * 0.45 * max(dot(N, V), 0.0) * max(dot(N, V), 0.0);
+    // Rim: Fresnel-weighted sky reflection at grazing angles. The interpolated normal of a tight fold can point away from the
+    // viewer; its angle still counts (clamping it to grazing lit single dark pixels inside folds).
+    float fres = pow(1.0 - min(abs(dot(N, V)), 1.0), 5.0);
+    // Rough cloth scatters it instead of reflecting it, in its own colour (studio only).
+    vec3 rim = u_Studio == 1 && u_Mode == 0 ? mix(albedo, vec3(1.0), 0.3) * (1.0 - 0.8 * clamp(u_Roughness, 0.0, 1.0)) : vec3(1.0);
+    color += rim * u_RimStrength * sky * fres * u_SkyColor * (u_Mode == 1 ? vec3(1.0, 0.85, 0.75) : vec3(1.0));
     if (u_Mode == 0 && u_FoldShading > 0.0) {
         // Fold cavity (cloth only): high screen-space normal change marks gathers, folds and seams; darken them gently so
         // white fabric keeps readable fold shading under flat ambient light. Off (0) for every existing material.
@@ -354,6 +411,17 @@ uniform vec2 u_ShadowCenter;   // pelvis projected onto the floor (xz)
 uniform float u_ShadowRadius;
 uniform vec3 u_Background;     // sRGB clear colour
 uniform vec2 u_Focus;
+uniform int u_Studio;
+uniform sampler2DShadow u_KeyMap;
+uniform sampler2DShadow u_SkyMap;
+uniform mat4 u_KeyViewProj, u_SkyViewProj;
+float reaching(sampler2DShadow map, mat4 viewProj, float radius) {
+    vec3 c = (viewProj * vec4(vWorldPos + vec3(0.0, 0.004, 0.0), 1.0)).xyz * 0.5 + 0.5;
+    if (any(lessThan(c, vec3(0.0))) || any(greaterThan(c, vec3(1.0)))) return 1.0;
+    float lit = 0.0;
+    for (int i = -3; i <= 3; ++i) for (int j = -3; j <= 3; ++j) lit += texture(map, vec3(c.xy + radius * vec2(i, j) / 3.0, c.z));
+    return lit / 49.0;
+}
 void main() {
     vec2 p = vWorldPos.xz;
     vec2 g = abs(fract(p * 2.0) - 0.5);
@@ -361,7 +429,8 @@ void main() {
     vec3 base = mix(vec3(0.050, 0.056, 0.066), vec3(0.030, 0.034, 0.042), line);
     float r = length(p - u_ShadowCenter);
     float shadow = (1.0 - smoothstep(0.0, u_ShadowRadius, r)) * 0.6;
-    base *= 1.0 - shadow;
+    if (u_Studio == 1) base *= mix(0.35, 1.0, 0.65 * reaching(u_KeyMap, u_KeyViewProj, 0.012) + 0.35 * reaching(u_SkyMap, u_SkyViewProj, 0.04));
+    else base *= 1.0 - shadow;
     vec3 c = pow(clamp(base, 0.0, 1.0), vec3(1.0 / 2.2));
     float fade = 1.0 - smoothstep(2.0, 6.0, length(p - u_Focus));
     FragColor = vec4(mix(u_Background, c, fade), 1.0);

@@ -21,6 +21,8 @@ from python.api.session_store import (
 from python.providers.llm_provider import LLMUnavailableError
 from python.schemas.error_codes import ErrorCode, ERROR_CODE_HTTP_STATUS
 from python.api.audit_log import global_audit_log
+from python.design.document_store import DocumentConflictError, global_document_store
+from python.cad.engine_client import global_engine_client, EngineError
 
 # Phase 4 imports
 from python.artifacts.artifact_store import (
@@ -117,6 +119,10 @@ async def process_agent_request(req: AgentRequest):
             ).model_dump(),
         )
 
+    merged_snapshot = dict(global_document_store.snapshot_summary(req.workspace_id, req.session_id))
+    if req.scene_snapshot:
+        merged_snapshot.update(req.scene_snapshot)
+
     initial_state = GarmentAgentState(
         request_id=req_id,
         session_id=req.session_id,
@@ -125,6 +131,7 @@ async def process_agent_request(req: AgentRequest):
         approved=req.approved,
         user_prompt=req.prompt,
         scene_revision=new_revision,
+        scene_snapshot=merged_snapshot,
     )
     try:
         graph = GarmentAgentGraph(workspace=workspace, job_manager=global_job_manager, broadcast_cb=broadcast)
@@ -447,10 +454,7 @@ async def start_reconstruction(req: ReconstructionRequest):
             "warnings": spec.warnings,
         }
 
-    import asyncio
-    asyncio.create_task(
-        global_job_manager.execute_job(job.job_id, reconstruction_work, broadcast)
-    )
+    global_job_manager.start_job(job.job_id, reconstruction_work, broadcast)
 
     global_audit_log.append(
         request_id=f"req_{uuid.uuid4().hex[:8]}", user_id="unknown", workspace_id="unknown",
@@ -506,6 +510,211 @@ async def override_parameter(job_id: str, override: ParameterOverrideRequest):
         "source": "USER_OVERRIDE",
         "confidence": 1.0,
     }
+
+
+# ── Persistent Garment Document Endpoints (Phase 10) ─────────────────────────
+
+class DocumentCreateRequest(BaseModel):
+    garment_kind: str
+    name: Optional[str] = None
+    save_path: Optional[str] = None
+    discard_unsaved: bool = False   # explicit user decision: replace a session document with unsaved changes
+    session_id: str = "default_session"
+    workspace_id: str = "ws_default"
+    user_id: str = "user_admin"
+
+
+class DocumentOpenRequest(BaseModel):
+    path: str
+    discard_unsaved: bool = False   # as DocumentCreateRequest.discard_unsaved
+    session_id: str = "default_session"
+    workspace_id: str = "ws_default"
+    user_id: str = "user_admin"
+
+
+class DocumentSaveRequest(BaseModel):
+    path: Optional[str] = None
+    session_id: str = "default_session"
+    workspace_id: str = "ws_default"
+    user_id: str = "user_admin"
+    approved: bool = False
+
+
+class DocumentUndoRequest(BaseModel):
+    save: bool = False
+    session_id: str = "default_session"
+    workspace_id: str = "ws_default"
+    user_id: str = "user_admin"
+
+
+def _authorize_doc_workspace(workspace_id: str, user_id: str, required_perm: str):
+    from python.workspace.permissions import PermissionMatrix
+    ws = global_workspace_registry.get(workspace_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
+    if not PermissionMatrix.check_permission(ws, user_id, required_perm):
+        raise HTTPException(status_code=403, detail=f"User '{user_id}' lacks '{required_perm}' in workspace '{workspace_id}'")
+    return ws
+
+
+def _begin_document_replacement(req) -> int:
+    """Refuses to replace a session document that has unsaved changes (409 UNSAVED_CHANGES) unless the request
+    discards them; returns the document version the replacement applies to."""
+    version = global_document_store.version(req.workspace_id, req.session_id)
+    blocked = global_document_store.replacement_blocked(req.workspace_id, req.session_id)
+    if blocked and not req.discard_unsaved:
+        raise HTTPException(status_code=409, detail=f"UNSAVED_CHANGES: {blocked}")
+    return version
+
+
+@app.get("/api/v1/documents/active")
+def get_active_document(workspace_id: str = "ws_default", session_id: str = "default_session", user_id: str = "user_admin"):
+    _authorize_doc_workspace(workspace_id, user_id, "VIEW_PROJECT")
+    st = global_document_store.get(workspace_id, session_id)
+    return {
+        "summary": global_document_store.snapshot_summary(workspace_id, session_id),
+        "document": st.document if st else None,
+        "file_path": st.file_path if st else None,
+        "dirty": st.dirty if st else False,
+    }
+
+
+@app.get("/api/v1/documents/revisions")
+def get_document_revisions(workspace_id: str = "ws_default", session_id: str = "default_session", user_id: str = "user_admin"):
+    _authorize_doc_workspace(workspace_id, user_id, "VIEW_PROJECT")
+    st = global_document_store.get(workspace_id, session_id)
+    if not st or not st.document:
+        raise HTTPException(status_code=404, detail="No active garment document for this session")
+    return {
+        "document_id": st.document.get("documentId"),
+        "revision": st.document.get("revision"),
+        "revision_history": st.document.get("revisionHistory", []),
+        "undo_depth": len(st.undo_stack),
+        "redo_depth": len(st.redo_stack),
+        "fit_history": st.fit_history,
+        "motion_history": st.motion_history,
+    }
+
+
+@app.post("/api/v1/documents/create")
+async def create_document_endpoint(req: DocumentCreateRequest):
+    _authorize_doc_workspace(req.workspace_id, req.user_id, "EDIT_DESIGN")
+    version = _begin_document_replacement(req)
+    req_id = f"doc_{uuid.uuid4().hex[:8]}"
+    params: Dict[str, Any] = {"garment_kind": req.garment_kind, "actor": req.user_id, "source": "api"}
+    if req.name:
+        params["name"] = req.name
+    if req.save_path:
+        params["save_path"] = req.save_path
+    try:
+        out = await global_engine_client.execute_tool("document_create", params, request_id=req_id, timeout_s=120.0)
+    except EngineError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    if not out.get("success"):
+        raise HTTPException(status_code=400, detail=f"{out.get('errorCode')}: {out.get('error')}")
+    data = out["data"]
+    try:
+        st = global_document_store.set_document(
+            req.workspace_id, req.session_id, data["document"],
+            file_path=req.save_path, push_undo=False, dirty=not bool(req.save_path), expected_version=version
+        )
+    except DocumentConflictError as e:
+        raise HTTPException(status_code=409, detail=f"{e.code}: {e}")
+    global_audit_log.append(
+        request_id=req_id, user_id=req.user_id, workspace_id=req.workspace_id,
+        operation="document.create", resource=st.document.get("documentId", req.garment_kind),
+        old_revision=None, new_revision=st.document.get("revision"), result="SUCCESS",
+    )
+    return {"request_id": req_id, "document": st.document, "parameters": data.get("parameters", []), "file_path": st.file_path}
+
+
+@app.post("/api/v1/documents/open")
+async def open_document_endpoint(req: DocumentOpenRequest):
+    _authorize_doc_workspace(req.workspace_id, req.user_id, "VIEW_PROJECT")
+    version = _begin_document_replacement(req)
+    req_id = f"doc_{uuid.uuid4().hex[:8]}"
+    try:
+        out = await global_engine_client.execute_tool("document_load", {"path": req.path, "build": True}, request_id=req_id, timeout_s=120.0)
+    except EngineError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    if not out.get("success"):
+        raise HTTPException(status_code=400, detail=f"{out.get('errorCode')}: {out.get('error')}")
+    data = out["data"]
+    try:
+        st = global_document_store.set_document(
+            req.workspace_id, req.session_id, data["document"],
+            file_path=req.path, push_undo=False, dirty=False, expected_version=version
+        )
+    except DocumentConflictError as e:
+        raise HTTPException(status_code=409, detail=f"{e.code}: {e}")
+    global_audit_log.append(
+        request_id=req_id, user_id=req.user_id, workspace_id=req.workspace_id,
+        operation="document.open", resource=req.path,
+        old_revision=None, new_revision=st.document.get("revision"), result="SUCCESS",
+    )
+    return {"request_id": req_id, "document": st.document, "parameters": data.get("parameters", []),
+            "file_path": req.path, "migrated_from_v1": data.get("migrated_from_v1", False)}
+
+
+@app.post("/api/v1/documents/save")
+async def save_document_endpoint(req: DocumentSaveRequest):
+    _authorize_doc_workspace(req.workspace_id, req.user_id, "EDIT_DESIGN")
+    if not req.approved:
+        return JSONResponse(
+            status_code=409,
+            content={"error_code": "APPROVAL_REQUIRED", "detail": "Explicit human approval (approved=true) is required to save GarmentDocument."},
+        )
+    st = global_document_store.get(req.workspace_id, req.session_id)
+    if not st or not st.document:
+        raise HTTPException(status_code=404, detail="No active garment document to save")
+    target = req.path or st.file_path
+    if not target:
+        raise HTTPException(status_code=400, detail="Save path is required")
+    req_id = f"doc_{uuid.uuid4().hex[:8]}"
+    try:
+        out = await global_engine_client.execute_tool("document_save", {"path": target, "document": st.document}, request_id=req_id, timeout_s=120.0)
+    except EngineError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    if not out.get("success"):
+        raise HTTPException(status_code=400, detail=f"{out.get('errorCode')}: {out.get('error')}")
+    after = global_document_store.mark_saved(req.workspace_id, req.session_id, target, expected_version=st.version)
+    global_audit_log.append(
+        request_id=req_id, user_id=req.user_id, workspace_id=req.workspace_id,
+        operation="document.save", resource=target,
+        old_revision=st.document.get("revision"), new_revision=st.document.get("revision"), result="SUCCESS",
+    )
+    return {"request_id": req_id, "saved": True, "path": target, "document": out["data"]["document"],
+            "newer_changes_unsaved": bool(after and after.dirty)}
+
+
+@app.post("/api/v1/documents/undo")
+async def undo_document_endpoint(req: DocumentUndoRequest):
+    _authorize_doc_workspace(req.workspace_id, req.user_id, "EDIT_DESIGN")
+    st = global_document_store.get(req.workspace_id, req.session_id)
+    if not st or not st.undo_stack or not st.document:
+        raise HTTPException(status_code=409, detail="Nothing to undo")
+    candidate = st.undo_stack[-1]
+    req_id = f"doc_{uuid.uuid4().hex[:8]}"
+    op = "document_save" if (req.save and st.file_path) else "document_validate"
+    ep = {"path": st.file_path, "document": candidate} if (op == "document_save") else {"document": candidate}
+    try:
+        out = await global_engine_client.execute_tool(op, ep, request_id=req_id, timeout_s=120.0)
+    except EngineError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    if not out.get("success"):
+        raise HTTPException(status_code=400, detail=f"{out.get('errorCode')}: {out.get('error')}")
+    try:
+        restored, replaced = global_document_store.undo(req.workspace_id, req.session_id, expected_version=st.version)
+    except DocumentConflictError as e:
+        raise HTTPException(status_code=409, detail=f"{e.code}: {e}")
+    if op == "document_save" and st.file_path:
+        global_document_store.mark_saved(req.workspace_id, req.session_id, st.file_path)
+    global_audit_log.append(
+        request_id=req_id, user_id=req.user_id, workspace_id=req.workspace_id,
+        operation="document.undo", resource=(restored or {}).get("documentId", "unknown"),
+        old_revision=(replaced or {}).get("revision"), new_revision=(restored or {}).get("revision"), result="SUCCESS",
+    )
+    return {"request_id": req_id, "restored_document": restored, "previous_revision": (replaced or {}).get("revision")}
 
 
 # ── WebSocket ─────────────────────────────────────────────────────────────────

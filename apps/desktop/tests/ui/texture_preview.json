@@ -13,6 +13,8 @@
       {"ptr": "/stale", "eq": false},
       {"ptr": "/lifecycle/installed_matches", "eq": true}
     ]},
+    {"log": "the drawn pixels: the texture repeats across the whole piece (0.1 m repeat of 4 stripes; one clamped repeat gives 8 changes or fewer)"},
+    {"expect_stripes": {"rect": "/pattern/textured_rect", "min": 16}},
     {"save": {"ptr": "/doc/fingerprint", "as": "fp"}},
 
     {"log": "the preview is a view option: off -> plain colour fill, on -> textured again (document unchanged)"},
@@ -20,6 +22,7 @@
     {"click": "Fabric texture preview (2D, visual only)"},
     {"wait_frames": 2},
     {"expect": [{"ptr": "/pattern/preview", "eq": false}, {"ptr": "/pattern/textured_pieces", "eq": 0}, {"ptr": "/doc/revision", "eq_var": "rev0"}]},
+    {"expect_stripes": {"rect": "/pattern/textured_rect", "max": 6}},
     {"click": "Fabric texture preview (2D, visual only)"},
     {"wait_frames": 2},
     {"expect": [{"ptr": "/pattern/preview", "eq": true}, {"ptr": "/pattern/textured_pieces", "eq": 2}]},

@@ -149,7 +149,8 @@ public:
     }
 
     // shadingMode: value for the u_Mode uniform (-1: derive skin/cloth from the material).
-    void draw(const FabricRenderMaterial& mat, ShaderProgram& shader, int shadingMode = -1) {
+    // patches: the shader has tessellation stages (three control points per triangle).
+    void draw(const FabricRenderMaterial& mat, ShaderProgram& shader, int shadingMode = -1, bool patches = false) {
         if (!m_initialized || m_numIndices == 0 || !isVisibleInViewport()) return;
 
         PipelineStateCache::instance().setProgram(shader.getID());
@@ -192,10 +193,18 @@ public:
 
         glMemoryBarrier(GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL_ELEMENT_ARRAY_BARRIER_BIT);
 
+        drawGeometry(patches);
+    }
+
+    // The triangles alone, with whatever program is bound (depth passes).
+    void drawGeometry(bool patches) const {
+        if (!m_initialized || m_numIndices == 0) return;
         glBindVertexArray(m_vao);
-        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(m_numIndices), GL_UNSIGNED_INT, 0);
+        if (patches) glPatchParameteri(GL_PATCH_VERTICES, 3);
+        glDrawElements(patches ? GL_PATCHES : GL_TRIANGLES, static_cast<GLsizei>(m_numIndices), GL_UNSIGNED_INT, 0);
         glBindVertexArray(0);
     }
+    size_t indexCount() const { return m_numIndices; }
 
     const AABB& getBounds() const { return m_bounds; }
 

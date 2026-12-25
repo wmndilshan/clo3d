@@ -61,7 +61,174 @@ class MockLLMProvider(LLMProvider):
         scene_snapshot: Dict[str, Any],
         available_tools: Optional[List[str]] = None
     ) -> List[Dict[str, Any]]:
+        import re
         prompt_lower = prompt.lower()
+        doc_path = scene_snapshot.get("document_path") if isinstance(scene_snapshot, dict) else None
+        has_doc = bool(scene_snapshot.get("has_document") or doc_path) if isinstance(scene_snapshot, dict) else False
+
+        # Persistent GarmentDocument workflows (Phase 10). Check before legacy CAD fallbacks.
+        extracted_path = doc_path
+        if len(prompt) <= 4096 and (".clo3d" in prompt_lower or ":\\" in prompt):
+            m_path = re.search(r"(?:^|[\s\"'])([A-Za-z]:\\[^\s\"']+|[^\s\"']+\.clo3d(?:\.json)?)", prompt)
+            if m_path:
+                extracted_path = m_path.group(1)
+
+        if "compare" in prompt_lower and ("revision" in prompt_lower or "document" in prompt_lower or "design" in prompt_lower):
+            return [{"tool": "compare_garment_revisions", "params": {"include_latest_fit": True}}]
+
+        if ("undo" in prompt_lower or "revert" in prompt_lower) and ("document" in prompt_lower or "garment" in prompt_lower or "change" in prompt_lower or has_doc):
+            return [{"tool": "undo_garment_document_change", "params": {"save": bool("save" in prompt_lower and extracted_path)}}]
+
+        if ("open" in prompt_lower or "load" in prompt_lower) and ("document" in prompt_lower or "project" in prompt_lower) and extracted_path:
+            return [{"tool": "open_garment_document", "params": {"path": extracted_path}}]
+
+        # Phase 17: garments from a description, improving a fit, changing a designed garment.
+        design = scene_snapshot.get("design") if isinstance(scene_snapshot, dict) else None
+        if re.search(r"\bapply\b.*\b(?:fit|proposal|proposed)\b", prompt_lower[:400]):
+            return [{"tool": "apply_fit_proposal", "params": {"save": bool(has_doc and extracted_path)}}]
+        if re.search(r"\b(?:improve|fix|check)\b.*\bfits?\b|\bfit better\b|\bhow (?:does )?it fits?\b", prompt_lower[:400]) and has_doc:
+            return [{"tool": "improve_garment_fit", "params": {"max_rounds": 0} if "check" in prompt_lower and "improve" not in prompt_lower else {}}]
+        # "Create a ..." keeps its earlier routes for an outfit, a pattern template and the plain T-shirt.
+        creates = re.search(r"\bcreate an?\b(?! (?:new )?outfit)", prompt_lower[:400]) and "pattern" not in prompt_lower and not re.fullmatch(
+            r"\W*(?:please )?create an? (?:(?:new|simple|basic|plain) )*(?:t-?shirt|tee)\W*", prompt_lower[:400])
+        if (creates or re.search(r"\b(?:design|sew|draft|make (?:me|an?|some)|i (?:want|need|would like))\b", prompt_lower[:400])) and not (
+                "revision" in prompt_lower or "document" in prompt_lower or "parameter" in prompt_lower):
+            from python.design.design_request import parse_request, unsupported
+            if parse_request(prompt).designs or unsupported(prompt_lower[:2000]):
+                p = {"request": prompt[:2000]}
+                clips = [c for c in ("Walk", "Squat", "Jump") if re.search(rf"\b{c.lower()}(?:s|ing|ting)?\b(?! ?suit)", prompt_lower)]   # not the "jump" in jumpsuit
+                if clips:
+                    p["motion_clips"] = clips
+                if extracted_path and extracted_path != doc_path:
+                    p["save_path"] = extracted_path
+                return [{"tool": "design_garment", "params": p}]
+        if isinstance(design, dict) and design.get("type"):
+            from python.design.design_request import parse_change
+            changed, _ = parse_change(prompt, design)
+            if changed:
+                p = {"commands": [{"op": "compose_garment", "design": {**{k: v for k, v in design.items() if k != "edited"}, **changed}}]}
+                if extracted_path:   # the document the user has open, not whatever this session worked on last
+                    p["path"] = extracted_path
+                return [{"tool": "preview_design_command", "params": p},
+                        {"tool": "apply_design_command", "params": {**p, "save": bool(extracted_path), "reason": prompt[:200]}}]
+
+        # Outfits (phase 12): the garment library, outfit creation and inspection.
+        if ("list" in prompt_lower or "show" in prompt_lower) and ("garment style" in prompt_lower or "garment library" in prompt_lower):
+            return [{"tool": "list_garment_styles", "params": {}}]
+        if ("create" in prompt_lower or "new" in prompt_lower) and "outfit" in prompt_lower:
+            garments: List[Dict[str, Any]] = []
+            if "skirt" in prompt_lower:
+                garments.append({"style": "pattern", "template": "aline_skirt", "name": "Skirt"})
+            if "jeans" in prompt_lower:   # phase 13: trousers combine with bind-pose garments (outfit pose)
+                garments.append({"style": "jeans", "name": "Jeans"})
+            if "tee" in prompt_lower or "t-shirt" in prompt_lower:
+                garments.append({"style": "fitted_tee", "name": "Tee"})
+            p = {"garment_kind": "outfit", "garments": garments}
+            if extracted_path:
+                p["save_path"] = extracted_path
+            return [{"tool": "create_garment_document", "params": p}]
+        if ("explain" in prompt_lower or "why" in prompt_lower) and "outfit" in prompt_lower and ("pose" in prompt_lower or "build" in prompt_lower):
+            return [{"tool": "explain_outfit_build", "params": {"path": extracted_path} if extracted_path else {}}]
+        if "inspect" in prompt_lower and "outfit" in prompt_lower:
+            return [{"tool": "inspect_outfit", "params": {"path": extracted_path} if extracted_path else {}}]
+
+        # Editable pattern documents (checked before the parametric create route: "pattern" names the kind).
+        if ("create" in prompt_lower or "new" in prompt_lower) and "pattern" in prompt_lower:
+            p = {"garment_kind": "pattern", "template": "blank" if "blank" in prompt_lower or "empty" in prompt_lower else "aline_skirt"}
+            if extracted_path:
+                p["save_path"] = extracted_path
+            return [{"tool": "create_garment_document", "params": p}]
+        if "inspect" in prompt_lower and "pattern" in prompt_lower:
+            return [{"tool": "inspect_garment_pattern", "params": {"path": extracted_path} if extracted_path else {}}]
+
+        if ("create" in prompt_lower or "new" in prompt_lower) and ("document" in prompt_lower or "project" in prompt_lower):
+            kind = "boxer_briefs"
+            for key, gid in (("boxer briefs", "boxer_briefs"), ("boxer_briefs", "boxer_briefs"),
+                             ("boxer shorts", "boxer_shorts"), ("boxer_shorts", "boxer_shorts"),
+                             ("briefs", "briefs"), ("shorts", "shorts"), ("jeans", "jeans"),
+                             ("blouse", "blouse"), ("set-in tee", "setin_tee"), ("setin_tee", "setin_tee"),
+                             ("skirt", "revised_skirt"), ("revised_skirt", "revised_skirt")):
+                if key in prompt_lower:
+                    kind = gid
+                    break
+            p: Dict[str, Any] = {"garment_kind": kind}
+            if extracted_path:
+                p["save_path"] = extracted_path
+            return [{"tool": "create_garment_document", "params": p}]
+
+        if "inspect" in prompt_lower and ("document" in prompt_lower or "parameter" in prompt_lower or "project" in prompt_lower):
+            p = {"include_parameters": True}
+            if extracted_path:
+                p["path"] = extracted_path
+            return [{"tool": "inspect_garment_document", "params": p}]
+
+        if ("save" in prompt_lower) and ("document" in prompt_lower or "project" in prompt_lower or has_doc):
+            p = {}
+            if extracted_path:
+                p["path"] = extracted_path
+            return [{"tool": "save_garment_document", "params": p}]
+
+        # Design parameter preview/apply: extracts param=value or common phrasing (e.g. "waistDrop to 0.05", "inseam to 0.16", "chestEase to 0.18")
+        param_match = (
+            re.search(
+                r"\b(waistDrop|hemY|inseam|riseBelowCrotch|waistEase|hipEase|thighEase|openingEase|chestEase|sweep|length|buttons|meshSpacingM|simulation\.quality|material\.presetId)\b"
+                r"(?:\s*(?:to|=|:)\s*|\s+)([A-Za-z0-9_.\-]+)",
+                prompt, re.IGNORECASE
+            )
+            if len(prompt) <= 4096 else None
+        )
+        if param_match:
+            canonical = {
+                "waistdrop": "waistDrop", "hemy": "hemY", "inseam": "inseam",
+                "risebelowcrotch": "riseBelowCrotch", "waistease": "waistEase", "hipease": "hipEase",
+                "thighease": "thighEase", "openingease": "openingEase", "chestease": "chestEase",
+                "sweep": "sweep", "length": "length", "buttons": "buttons",
+                "meshspacingm": "meshSpacingM", "simulation.quality": "simulation.quality",
+                "material.presetid": "material.presetId",
+            }[param_match.group(1).lower()]
+            raw_val = param_match.group(2)
+            try:
+                val: Any = int(raw_val) if canonical == "buttons" else float(raw_val)
+            except ValueError:
+                val = raw_val
+            common: Dict[str, Any] = {"param": canonical, "value": val}
+            if extracted_path:
+                common["path"] = extracted_path
+            if "preview" in prompt_lower and "apply" not in prompt_lower:
+                return [{"tool": "preview_garment_design_change", "params": common}]
+            apply_p = dict(common)
+            apply_p["save"] = bool("save" in prompt_lower and extracted_path)
+            return [
+                {"tool": "preview_garment_design_change", "params": common},
+                {"tool": "apply_garment_design_change", "params": apply_p},
+            ]
+
+        # Engine engineering analysis of a registered garment (garment named in the prompt).
+        garment = None
+        for key, gid in (("boxer briefs", "boxer_briefs"), ("boxer_briefs", "boxer_briefs"), ("boxer shorts", "boxer_shorts"),
+                         ("boxer_shorts", "boxer_shorts"), ("briefs", "briefs"), ("shorts", "shorts"), ("jeans", "jeans"),
+                         ("blouse", "blouse")):
+            if key in prompt_lower:
+                garment = gid
+                break
+        if "which garments" in prompt_lower or "list simulation garments" in prompt_lower:
+            return [{"tool": "list_simulation_garments", "params": {}}]
+        if ("analy" in prompt_lower or "motion" in prompt_lower or "how does" in prompt_lower) and (garment or has_doc):
+            clips = [c for c in ("Walk", "Jump", "Squat", "Spin", "Dance step", "Dance mandiya", "Dance turn", "Moonwalk",
+                                 "Pop hits", "Pose point", "Toe stand") if c.lower() in prompt_lower]
+            params: Dict[str, Any] = {"quality": "interactive" if "interactive" in prompt_lower else "accurate"}
+            if garment:
+                params["garment"] = garment
+            else:
+                params["use_active_document"] = True
+            if clips:
+                params["clips"] = clips
+            if "clearance" in prompt_lower:
+                params["clearance"] = 1
+            return [{"tool": "analyze_garment_motion", "params": params}]
+        if "fit" in prompt_lower and (garment or has_doc):
+            params = {"garment": garment} if garment else {"use_active_document": True}
+            return [{"tool": "fit_garment_on_avatar", "params": params}]
         if "simulate" in prompt_lower:
             return [
                 {"tool": "inspect_scene", "params": {}},
@@ -106,9 +273,26 @@ class MockLLMProvider(LLMProvider):
         ]
 
 
+def _tool_catalogue(available_tools: List[str]) -> str:
+    """Name, description and argument JSON schema of each available tool, so a real model can form valid calls."""
+    try:
+        from python.agent.tool_registry import global_tool_registry
+    except Exception:  # registry unavailable: names only
+        return f"Available tools: {json.dumps(available_tools)}"
+    entries = []
+    for name in available_tools:
+        td = global_tool_registry.get(name)
+        if td is None:
+            entries.append({"name": name})
+            continue
+        entries.append({"name": name, "description": td.description, "category": td.category.value,
+                        "params_schema": td.input_schema.model_json_schema()})
+    return "Available tools (JSON): " + json.dumps(entries)
+
+
 def _build_planning_system_prompt(available_tools: Optional[List[str]]) -> str:
     tools_hint = (
-        f"Available tools: {json.dumps(available_tools)}"
+        _tool_catalogue(available_tools)
         if available_tools
         else "Inspect tools from user request."
     )
@@ -121,6 +305,11 @@ def _build_planning_system_prompt(available_tools: Optional[List[str]]) -> str:
         "2. Do NOT invent new tools; only use the specified available tools.\n"
         "3. Provide realistic parameters based on standard metric units (meters, cm, degrees).\n"
         "4. Do NOT output markdown formatting or backticks, just raw JSON.\n"
+        "5. A garment the user describes (dress, blouse, shirt, skirt, trousers, jumpsuit, playsuit, or several worn together) is made with ONE design_garment call: "
+        "all its properties go into params.garments, and the user's own words into params.request. create_garment_document is only for the named "
+        "template documents.\n"
+        "6. Leave out every property the user's words do not decide; the program then chooses ease, darts and openings for the body and the cloth. "
+        "If the user speaks of moving, sitting, walking or squatting, set params.motion_clips.\n"
     )
 
 
@@ -133,12 +322,12 @@ class GeminiProvider(LLMProvider):
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model: str = "gemini-1.5-flash",
-        timeout_seconds: float = 20.0,
+        model: Optional[str] = None,
+        timeout_seconds: float = 60.0,
         client: Optional[httpx.AsyncClient] = None
     ):
         self.api_key = api_key or os.getenv("GEMINI_API_KEY")
-        self.model = model
+        self.model = model or os.getenv("GEMINI_MODEL") or "gemini-flash-lite-latest"   # an alias (named versions are withdrawn); the one tested in Phase 18
         self.timeout_seconds = timeout_seconds
         self._custom_client = client
 

@@ -31,7 +31,9 @@
 // ({"event":"progress",...}) and the result as the last line ({"event":"result",...}); otherwise the result alone.
 // Nothing here changes physics equations, the 8 mm collision offset, limits, waivers or estimated material values.
 #include "ToolRegistry.h"
+#include "fitting/DocumentLifecycle.h"
 #include "fitting/GarmentEngineeringAnalysis.h"
+#include "fitting/GarmentInspector.h"
 #include "fitting/PatternCommands.h"
 #include "fitting/OutfitBuilder.h"
 #include "fitting/OutfitAnalysis.h"
@@ -98,6 +100,13 @@ nlohmann::json fitJson(const clo3d::analysis::FitOutcome& f) {
             {"penetrating", r.penetration.penetrating}, {"particles_checked", r.penetration.particles},
             {"fit_stretch_gate", f.fitStretchGate}, {"fit_check_pass", f.gatePass}, {"fit_check_detail", f.gateDetail},
             {"milliseconds", f.milliseconds}};
+}
+
+// GarmentInspector.h on a fitted garment: what is wrong, where, and which design property acts on it.
+nlohmann::json inspectionJson(const clo3d::GarmentSimulation& fitted, const clo3d::DeformableBodyCollider& collider, const clo3d::analysis::FitOutcome& fit,
+                              const std::vector<std::string>& pieceNames) {
+    if (!fit.report.finite) return nullptr;
+    return clo3d::inspect::toJson(clo3d::inspect::inspectFit(fitted, collider, pieceNames, fit.report.converged));
 }
 
 nlohmann::json clipJson(const clo3d::analysis::ClipOutcome& c) {
@@ -234,24 +243,12 @@ nlohmann::json designView(const doc::GarmentDocument& d) {
     return d.garmentKind == "outfit" ? doc::outfitView(d) : doc::patternView(d);
 }
 
-// Keeps the state being overwritten: <path>.history/rev-<N>.json (never overwritten, never deleted).
-std::string historyDir(const std::string& path) { return path + ".history"; }
-bool snapshotBeforeSave(const std::string& path, std::string& err) {
-    namespace fs = std::filesystem;
-    if (!fs::is_regular_file(path)) return true;
-    doc::GarmentDocument current;
-    if (!doc::loadFromFile(path, current).valid) return true;   // not a readable document: nothing to keep as an undo state
-    std::error_code ec;
-    fs::create_directories(historyDir(path), ec);
-    const fs::path snap = fs::path(historyDir(path)) / ("rev-" + std::to_string(current.revision) + ".json");
-    if (fs::exists(snap)) return true;
-    fs::copy_file(path, snap, ec);
-    if (ec) { err = "could not keep the previous revision in " + snap.string() + ": " + ec.message(); return false; }
-    return true;
-}
+// Keeps the state being overwritten in <path>.history/ (rev-<N>.json; never overwritten, never deleted): the rule shared
+// with the desktop, doc::lifecycle::keepOverwrittenFile.
+std::string historyDir(const std::string& path) { return doc::lifecycle::historyDir(path); }
 doc::ValidationResult saveWithHistory(const std::string& path, const doc::GarmentDocument& d) {
-    std::string err;
-    if (!snapshotBeforeSave(path, err)) return doc::ValidationResult::fail("IO_ERROR", "path", err);
+    std::string kept, err;
+    if (!doc::lifecycle::keepOverwrittenFile(path, kept, err)) return doc::ValidationResult::fail("IO_ERROR", "path", err);
     return doc::saveToFile(path, d);
 }
 
@@ -505,6 +502,10 @@ bool handleAnalysis(const nlohmann::json& root, const std::string& name, const n
         doc::GarmentDocument baseDoc;
         std::string err, code;
         if (!loadDocFromParams(params, "document", "path", baseDoc, err, code)) return fail(err, code);
+        // Optional: commands made for one revision are refused for any other.
+        if (params.contains("expected_document_revision") &&
+            (!params["expected_document_revision"].is_number_unsigned() || params["expected_document_revision"].get<uint64_t>() != baseDoc.revision))
+            return fail("the document is at revision " + std::to_string(baseDoc.revision) + ", not the one these commands were made for", "DOCUMENT_CHANGED");
         nlohmann::json commands = nlohmann::json::array();
         if (params.contains("command")) commands.push_back(params["command"]);
         if (params.contains("commands")) {
@@ -517,7 +518,7 @@ bool handleAnalysis(const nlohmann::json& root, const std::string& name, const n
         BodyContext body;
         bool needsBody = params.value("build", true) || baseDoc.garmentKind == "outfit";
         for (const auto& c : commands)
-            if (c.is_object() && (c.value("op", std::string()) == "add_garment" || c.value("op", std::string()) == "convert_garment_to_pattern")) needsBody = true;
+            if (c.is_object() && (c.value("op", std::string()) == "compose_garment" || c.value("op", std::string()) == "add_garment" || c.value("op", std::string()) == "convert_garment_to_pattern")) needsBody = true;
         if (needsBody && !body.load(err)) return fail(err, "ASSETS_UNAVAILABLE");
         // All commands are applied in order to one copy; any failure leaves the document unchanged (atomic).
         doc::GarmentDocument working = baseDoc;
@@ -783,6 +784,11 @@ bool handleAnalysis(const nlohmann::json& root, const std::string& name, const n
                                    {"total_milliseconds", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()},
                                    {"provenance", provenance()}, {"analysis_version", kAnalysisVersion}};
             data["outfit_report"] = clo3d::outfit::analysis::outfitReport(od, built, fitted, fit.report, metrics, stretch);
+            {
+                std::vector<std::string> names;
+                for (const auto& part : built.parts) for (const auto& n : part.panelNames) names.push_back(part.instanceId + ": " + n);
+                data["inspection"] = inspectionJson(fitted, collider, fit, names);
+            }
             data["timing_ms"] = {{"plan", planMs}, {"assemble", built.milliseconds}, {"final_fit", fit.report.milliseconds}, {"measure_and_analysis", measureMs}};
             if (!isMotionOp) { emit(stream, ok(data)); return true; }
             if (!fit.report.finite) return fail("fit produced a non-finite state; motion not run", "FIT_FAILED", data);
@@ -873,6 +879,11 @@ bool handleAnalysis(const nlohmann::json& root, const std::string& name, const n
     nlohmann::json data = {{"garment", garmentId}, {"garment_name", entry->name}, {"garment_status", entry->status}, {"fit", fitJson(fit)},
                            {"settings", {{"collision_offset_m", g.sim.thickness}, {"iterations", g.sim.iterations}, {"fit_substeps", g.sim.substeps}}},
                            {"provenance", provenance()}, {"analysis_version", kAnalysisVersion}};
+    {
+        std::vector<std::string> names;
+        for (const auto& p : g.pattern.panels) names.push_back(p.name);
+        data["inspection"] = inspectionJson(fitted, collider, fit, names);
+    }
     if (usingDoc) {
         data["document_id"] = activeDoc.documentId;
         data["document_revision"] = activeDoc.revision;

@@ -2,6 +2,12 @@
 #include <glad/glad.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#undef near
+#undef far
+#endif
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_opengl3.h>
@@ -23,17 +29,134 @@
 #include "AccessoriesSession.h"
 #include "PngWriter.h"
 #include "UiScriptDriver.h"
+#include "EditingContexts.h"
+#include "RecoverySession.h"
 #include <chrono>
 #include <cstring>
 
+#if defined(_WIN32)
+// On machines with two GPUs the driver gives an OpenGL program the integrated one unless the executable exports these.
+// Rendering only: the simulation runs on the CPU either way. The driver's own settings for the program still win.
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
+
 namespace {
+
+// GL state the scene renderer starts from. When the scene ran after the whole UI pass, it started from its own
+// leftover state of the previous frame (ImGui's OpenGL backend backs up the state at the start of its pass and
+// restores it at the end) with the full-window viewport set by the main loop. The studio layout draws the scene from
+// a draw callback in the middle of the UI pass instead; the callback re-applies the state captured at the end of the
+// previous scene draw, so the scene starts from the same state as before (check: --scene-after-ui).
+// The vendored glad header is trimmed to what the renderer uses; the few extra GL 1.0-3.3 enums and entry points
+// needed here are declared locally and loaded through GLFW (which also resolves GL 1.x exports of opengl32).
+#if defined(_WIN32)
+#define CLO3D_GLAPI __stdcall
+#else
+#define CLO3D_GLAPI
+#endif
+namespace glx {
+constexpr GLenum ONE = 1, ZERO = 0, FUNC_ADD = 0x8006, SCISSOR_BOX = 0x0C10, PRIMITIVE_RESTART = 0x8F9D,
+                 ACTIVE_TEXTURE = 0x84E0, SAMPLER_BINDING = 0x8919, CURRENT_PROGRAM = 0x8B8D,
+                 VERTEX_ARRAY_BINDING = 0x85B5, ARRAY_BUFFER_BINDING = 0x8894, TEXTURE_BINDING_2D = 0x8069,
+                 BLEND_SRC_RGB = 0x80C9, BLEND_DST_RGB = 0x80C8, BLEND_SRC_ALPHA = 0x80CB, BLEND_DST_ALPHA = 0x80CA,
+                 BLEND_EQUATION_RGB = 0x8009, BLEND_EQUATION_ALPHA = 0x883D, POLYGON_MODE = 0x0B40, BLEND = 0x0BE2,
+                 STENCIL_TEST = 0x0B90;
+using IsEnabledFn = GLboolean(CLO3D_GLAPI*)(GLenum);
+using BlendEquationSeparateFn = void(CLO3D_GLAPI*)(GLenum, GLenum);
+using BlendFuncSeparateFn = void(CLO3D_GLAPI*)(GLenum, GLenum, GLenum, GLenum);
+using BindSamplerFn = void(CLO3D_GLAPI*)(GLuint, GLuint);
+struct Api {
+    IsEnabledFn isEnabled = nullptr;
+    BlendEquationSeparateFn blendEquationSeparate = nullptr;
+    BlendFuncSeparateFn blendFuncSeparate = nullptr;
+    BindSamplerFn bindSampler = nullptr;
+    bool ok() const { return isEnabled && blendEquationSeparate && blendFuncSeparate; }
+};
+inline const Api& api() {
+    static const Api a = [] {
+        Api r;
+        r.isEnabled = reinterpret_cast<IsEnabledFn>(glfwGetProcAddress("glIsEnabled"));
+        r.blendEquationSeparate = reinterpret_cast<BlendEquationSeparateFn>(glfwGetProcAddress("glBlendEquationSeparate"));
+        r.blendFuncSeparate = reinterpret_cast<BlendFuncSeparateFn>(glfwGetProcAddress("glBlendFuncSeparate"));
+        r.bindSampler = reinterpret_cast<BindSamplerFn>(glfwGetProcAddress("glBindSampler"));
+        return r;
+    }();
+    return a;
+}
+} // namespace glx
+
+struct GlStateSnapshot {
+    bool valid = false;
+    GLint program = 0, vao = 0, arrayBuffer = 0, activeTexture = GL_TEXTURE0, texture0 = 0, sampler0 = 0;
+    GLint blendSrcRgb = glx::ONE, blendDstRgb = glx::ZERO, blendSrcAlpha = glx::ONE, blendDstAlpha = glx::ZERO;
+    GLint blendEqRgb = glx::FUNC_ADD, blendEqAlpha = glx::FUNC_ADD;
+    GLint polygonMode[2] = {GL_FILL, GL_FILL};
+    GLint scissorBox[4] = {0, 0, 0, 0};
+    GLboolean blend = GL_FALSE, cull = GL_FALSE, depth = GL_FALSE, scissor = GL_FALSE, stencil = GL_FALSE, restart = GL_FALSE;
+    void capture() {
+        const glx::Api& gl = glx::api();
+        if (!gl.ok()) return;
+        valid = true;
+        glGetIntegerv(glx::SCISSOR_BOX, scissorBox);
+        restart = gl.isEnabled(glx::PRIMITIVE_RESTART);
+        glGetIntegerv(glx::CURRENT_PROGRAM, &program);
+        glGetIntegerv(glx::VERTEX_ARRAY_BINDING, &vao);
+        glGetIntegerv(glx::ARRAY_BUFFER_BINDING, &arrayBuffer);
+        glGetIntegerv(glx::ACTIVE_TEXTURE, &activeTexture);
+        glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(glx::TEXTURE_BINDING_2D, &texture0);
+        if (gl.bindSampler) glGetIntegerv(glx::SAMPLER_BINDING, &sampler0);
+        glActiveTexture(static_cast<GLenum>(activeTexture));
+        glGetIntegerv(glx::BLEND_SRC_RGB, &blendSrcRgb);
+        glGetIntegerv(glx::BLEND_DST_RGB, &blendDstRgb);
+        glGetIntegerv(glx::BLEND_SRC_ALPHA, &blendSrcAlpha);
+        glGetIntegerv(glx::BLEND_DST_ALPHA, &blendDstAlpha);
+        glGetIntegerv(glx::BLEND_EQUATION_RGB, &blendEqRgb);
+        glGetIntegerv(glx::BLEND_EQUATION_ALPHA, &blendEqAlpha);
+        glGetIntegerv(glx::POLYGON_MODE, polygonMode);
+        blend = gl.isEnabled(glx::BLEND);
+        cull = gl.isEnabled(GL_CULL_FACE);
+        depth = gl.isEnabled(GL_DEPTH_TEST);
+        scissor = gl.isEnabled(GL_SCISSOR_TEST);
+        stencil = gl.isEnabled(glx::STENCIL_TEST);
+    }
+    static void setEnabled(GLenum cap, GLboolean on) { if (on) glEnable(cap); else glDisable(cap); }
+    void apply() const {
+        const glx::Api& gl = glx::api();
+        if (!valid || !gl.ok()) return;
+        if (gl.bindSampler) gl.bindSampler(0, static_cast<GLuint>(sampler0));
+        glScissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
+        setEnabled(glx::PRIMITIVE_RESTART, restart);
+        glUseProgram(static_cast<GLuint>(program));
+        glBindVertexArray(static_cast<GLuint>(vao));
+        glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(arrayBuffer));
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(texture0));
+        glActiveTexture(static_cast<GLenum>(activeTexture));
+        gl.blendEquationSeparate(static_cast<GLenum>(blendEqRgb), static_cast<GLenum>(blendEqAlpha));
+        gl.blendFuncSeparate(static_cast<GLenum>(blendSrcRgb), static_cast<GLenum>(blendDstRgb), static_cast<GLenum>(blendSrcAlpha),
+                             static_cast<GLenum>(blendDstAlpha));
+        if (glPolygonMode) glPolygonMode(GL_FRONT_AND_BACK, static_cast<GLenum>(polygonMode[0]));
+        setEnabled(glx::BLEND, blend);
+        setEnabled(GL_CULL_FACE, cull);
+        setEnabled(GL_DEPTH_TEST, depth);
+        setEnabled(GL_SCISSOR_TEST, scissor);
+        setEnabled(glx::STENCIL_TEST, stencil);
+    }
+};
 // Command-line options for automated smoke runs:
 //   --smoke-frames N     exit after N frames (counted after fitting when --wait-fit is given)
 //   --wait-fit           do not count frames until the garment fit has finished
+//   --recovery-dir DIR / --no-recovery / --recovery-interval S   recovery copies of unsaved work (default: on for
+//                        interactive sessions, in the user's local application data)
 //   --screenshot FILE    write the final frame as PNG
 //   --render FILE        write the final frame's 3D SCENE region only (no UI) as PNG, with the project's scene
 //                        settings (camera, background, light); used by the render_garment_document agent job
 //   --capture-frames a,b,c  also write these frames of the same run, as FILE with _fN added to its stem
+//   --frame-times        with --smoke-frames: no display sync; prints the time of the 3D scene and of whole frames, GPU included
 //   --view3d             full 3D viewport instead of split 2D/3D
 //   --collapse-studio    start with the Character & Garment Studio window collapsed (unobstructed captures)
 //   --garment setin|tee|skirt|aline|shell|jeans|shorts|blouse|saree_blouse|saree|kandyan (default: setin; skirt = revised half-circle, aline = old reference), --clip NAME, --simulate, --bvh FILE, --camera front|back|left|right|persp
@@ -48,6 +171,10 @@ namespace {
 //   --garment school_uniform | school_uniform_notie, --no-fold-shading
 //   --garment boxer_shorts (GARMENT_LIBRARY_UNDERWEAR.md), --garment briefs (BRIEFS_IMPLEMENTATION_AND_VALIDATION.md), --garment boxer_briefs
 //   --ui-script FILE     run a UI script (UiScriptDriver.h): real input events on the real widgets; exit 0 = passed, 3 = failed
+//   --scene-after-ui     diagnostic: draw the 3D scene after the whole UI (the pre-studio path) instead of from the 3D
+//                        window's draw callback (menus and dialogs over the 3D window are then hidden by the scene)
+//   --classic-font       use Dear ImGui's built-in font instead of the system UI font
+//   --side-panel library|history|assistant   open that side panel at start (it starts folded below 1600 px)
 struct LaunchOptions {
     int smokeFrames = -1;
     bool waitFit = false;
@@ -56,7 +183,7 @@ struct LaunchOptions {
     std::vector<int> captureFrames;
     bool view3d = false;
     std::string garment, clip, bvh, camera;
-    bool simulate = false, accurate = false, wireframe = false, normals = false, noGarment = false, noSkin = false;
+    bool simulate = false, accurate = false, wireframe = false, normals = false, classic = false, stretchView = false, frameTimes = false, noGarment = false, noSkin = false;
     int lighting = 0;
     bool openPlacket = false;   // school uniform: front seam sewn only at the buttons
     int collision = -1;         // school uniform: SchoolUniformConfig::collision (-1: the default; 0 legacy, 1 arm-side rule, 2 exterior)
@@ -76,6 +203,11 @@ struct LaunchOptions {
     bool hasOrbit = false, hasTarget = false, noFloor = false, flatFoot = false, noGarmentContact = false, noAvatar = false;
     float heelHeightMm = -1.0f;
     std::string uiScript;   // --ui-script FILE: drive the real UI with scripted input events (UiScriptDriver.h; phase 13)
+    bool sceneAfterUi = false, classicFont = false;
+    std::string recoveryDir;         // --recovery-dir DIR: folder for recovery copies (automated runs keep none without it)
+    bool noRecovery = false;         // --no-recovery
+    double recoveryInterval = 5.0;   // --recovery-interval SECONDS: the least time between two copies
+    std::string sidePanel;   // --side-panel library|history|assistant: open that side panel at start (captures)
 };
 
 LaunchOptions parseLaunchOptions(int argc, char** argv) {
@@ -97,6 +229,9 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
         else if (a == "--accurate") o.accurate = true;
         else if (a == "--wireframe") o.wireframe = true;
         else if (a == "--normals") o.normals = true;
+        else if (a == "--classic") o.classic = true;
+        else if (a == "--stretch-view") o.stretchView = true;
+        else if (a == "--frame-times") o.frameTimes = true;
         else if (a == "--no-garment") o.noGarment = true;
         else if (a == "--no-skin") o.noSkin = true;
         else if (a == "--lighting") o.lighting = std::atoi(next().c_str());
@@ -149,6 +284,12 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
         else if (a == "--wearable-accessory") o.wearableAccessory = next();
         else if (a == "--accessories-wireframe") o.accessoriesWireframe = true;
         else if (a == "--ui-script") o.uiScript = next();
+        else if (a == "--scene-after-ui") o.sceneAfterUi = true;
+        else if (a == "--classic-font") o.classicFont = true;
+        else if (a == "--side-panel") o.sidePanel = next();
+        else if (a == "--recovery-dir") o.recoveryDir = next();
+        else if (a == "--no-recovery") o.noRecovery = true;
+        else if (a == "--recovery-interval") o.recoveryInterval = std::max(0.0, std::atof(next().c_str()));
     }
     if (o.wearableAccessory.empty() && !o.accessory.empty()) {
         if (clo3d::accessoryKindFromKey(o.accessory) != clo3d::AccessoryKind::None) {
@@ -157,6 +298,16 @@ LaunchOptions parseLaunchOptions(int argc, char** argv) {
     }
     return o;
 }
+#ifdef _WIN32
+// Windows is about to end the session (sign-out, shutdown, restart): applications are ended without the usual close
+// request, so the unsaved work is copied now. The answer stays "yes, end"; nothing is asked and nothing is blocked.
+clo3d::ui::RecoverySession* g_recovery = nullptr;
+WNDPROC g_windowProc = nullptr;
+LRESULT CALLBACK sessionEndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_QUERYENDSESSION && g_recovery) { g_recovery->writeNow("session end"); return TRUE; }
+    return CallWindowProcW(g_windowProc, h, msg, w, l);
+}
+#endif
 } // namespace
 
 int main(int argc, char** argv) {
@@ -171,12 +322,16 @@ int main(int argc, char** argv) {
 
     GLFWwindow* window = glfwCreateWindow(
         1400, 900,
-        "CLO3D Fashion Engineering Workstation",
+        "CLO3D Atelier",
         nullptr, nullptr);
     if (!window) { glfwTerminate(); return -1; }
+    // Interactive sessions open maximised (room for the library, 3D, 2D and the object browser); automated runs keep
+    // the fixed 1400 x 900 window their scripts and captures were written for.
+    const bool automatedRun = launch.smokeFrames >= 0 || !launch.uiScript.empty() || !launch.render.empty() || !launch.screenshot.empty();
+    if (!automatedRun) glfwMaximizeWindow(window);
 
     glfwMakeContextCurrent(window);
-    glfwSwapInterval(1);
+    glfwSwapInterval(launch.frameTimes ? 0 : 1);
 
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)) {
         std::cerr << "GLAD init failed\n";
@@ -186,9 +341,14 @@ int main(int argc, char** argv) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO(); (void)io;
+    // Automated runs neither read nor write imgui.ini: captures are reproducible and never change the user's layout
+    // (for example, a --collapse-studio capture would otherwise leave the studio collapsed for the next session).
+    if (automatedRun) io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     // DockSpace disabled — professional fixed resizable workspace shell enabled
     ImGui::StyleColorsDark();
+    // Friendly system UI font (Segoe UI with Segoe MDL2 icons on Windows); the built-in font is the fallback.
+    if (!launch.classicFont) clo3d::ui::studio::loadFonts(io, 15.0f);
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 130");
 
@@ -244,6 +404,9 @@ int main(int argc, char** argv) {
         footwear.apply(def);
     }
     if (launch.noGarmentContact) footwear.collideGarments() = false;
+    // A garment fit on its worker touches the same footwear as the garment on the avatar does (attachGarment), on copies.
+    simulation.setFitContact([&footwear](const clo3d::MotionController& pose) { return footwear.fitContact(pose); },
+                             [&footwear] { return footwear.contactRevision(); });
     if (!launch.outfit.empty()) { std::string msg; if (!footwear.applyFromOutfit(launch.outfit, msg)) std::cerr << msg << "\n"; else if (!msg.empty()) std::cout << msg << "\n"; }
     footwear.setAccurate(launch.accurate);
     footwear.display().showLeft = !launch.hideLeftFoot;
@@ -279,6 +442,8 @@ int main(int argc, char** argv) {
     // ── Launch options (automation / smoke testing) ─────────────────────────
     if (launch.view3d) appShell.setViewportMode3D();
     if (launch.collapseStudio) appShell.setStudioCollapsedAtStart(true);
+    appShell.setQuietScene(!launch.render.empty() || !launch.screenshot.empty());
+    if (!launch.sidePanel.empty()) appShell.openSidePanel(launch.sidePanel);
     if (launch.garment == "skirt") simulation.selectGarment(clo3d::GarmentKind::RevisedSkirt, true);
     else if (launch.garment == "aline") simulation.selectGarment(clo3d::GarmentKind::Skirt, true);
     else if (launch.garment == "shell") simulation.selectGarment(clo3d::GarmentKind::LegacyShell, true);
@@ -325,6 +490,7 @@ int main(int argc, char** argv) {
             std::cerr << "Project load failed: " << msg << "\n";
             return 2;
         }
+        if (!simulation.buildError().empty()) std::cerr << "This garment could not be built: " << simulation.buildError() << "\n";
         std::cout << "PROJECT id=" << simulation.garmentDocument().documentId
                   << " kind=" << simulation.garmentDocument().garmentKind
                   << " rev=" << simulation.garmentDocument().revision
@@ -347,6 +513,8 @@ int main(int argc, char** argv) {
     auto& viewOptions = appShell.viewportOptions();
     viewOptions.wireframe = launch.wireframe;
     viewOptions.normalView = launch.normals;
+    viewOptions.studio = !launch.classic;
+    viewOptions.stretchView = launch.stretchView;
     viewOptions.showGarment = !launch.noGarment;
     viewOptions.skinShading = !launch.noSkin;
     viewOptions.lightingPreset = launch.lighting;
@@ -375,6 +543,28 @@ int main(int argc, char** argv) {
     bool launchMotionStarted = false;
     int smokeFrame = 0;
 
+    // Edit state of the settings outside the document, and recovery of unsaved work (EDITING_LIFECYCLE_AND_RECOVERY.md).
+    // What the launch options selected is the start state, not an unsaved edit.
+    clo3d::ui::EditingContexts contexts;
+    contexts.attach(simulation, &footwear, &accessories);
+    using Ctx = clo3d::ui::EditingContexts;
+    if (!launch.outfit.empty()) contexts.markStartState(Ctx::Saree, launch.outfit, true);
+    if (!launch.footwearFile.empty()) contexts.markStartState(Ctx::Footwear, launch.footwearFile);
+    if (!launch.accessoriesFile.empty()) contexts.markStartState(Ctx::Accessories, launch.accessoriesFile);
+    clo3d::ui::RecoverySession recovery;
+    if (!launch.noRecovery && (!automatedRun || !launch.recoveryDir.empty())) {
+        std::string error;
+        const std::filesystem::path dir = launch.recoveryDir.empty() ? clo3d::ui::RecoverySession::defaultDir() : std::filesystem::path(launch.recoveryDir);
+        if (!recovery.start(simulation, contexts, dir, launch.recoveryInterval, error)) std::cerr << "Recovery copies are off: " << error << "\n";
+    }
+    appShell.setEditingContexts(&contexts, &recovery);
+#ifdef _WIN32
+    if (recovery.active()) {
+        g_recovery = &recovery;
+        g_windowProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(glfwGetWin32Window(window), GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(sessionEndProc)));
+    }
+#endif
+
     // UI script (phase 13): the Dear ImGui item hooks record the widgets; the driver presses them with input events.
     clo3d::ui::UiScriptDriver uiScript;
     int exitCode = 0;
@@ -383,6 +573,22 @@ int main(int argc, char** argv) {
         if (!uiScript.load(launch.uiScript, err)) { std::cerr << err << "\n"; return 2; }
         io.IniFilename = nullptr;   // window layout from the code, never from a user's imgui.ini
         clo3d::uitest::setEnabled(ImGui::GetCurrentContext(), true);
+        uiScript.setReadRow([window](int x, int y, int width) {
+            int fw = 0, fh = 0;
+            glfwGetFramebufferSize(window, &fw, &fh);
+            width = std::min(width, fw - x);
+            if (x < 0 || y < 0 || y >= fh || width <= 0) return std::vector<uint8_t>();
+            std::vector<uint8_t> px(static_cast<size_t>(width) * 3);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(x, fh - 1 - y, width, 1, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+            return px;
+        });
+        uiScript.setCloseWindow([window] { glfwSetWindowShouldClose(window, true); });
+#ifdef _WIN32
+        uiScript.setEndSession([window] { SendMessageW(glfwGetWin32Window(window), WM_QUERYENDSESSION, 0, 0); });
+        uiScript.setKill([] { TerminateProcess(GetCurrentProcess(), 9); });
+#endif
+        uiScript.setFitControl([&simulation](const nlohmann::json& c) { simulation.setFitTestHook(clo3d::ui::UiScriptDriver::fitHook(c)); });
         std::cout << "UI_SCRIPT start " << launch.uiScript << std::endl;
     }
     // What the user can see / what the panels show, as JSON (the UI script's expectations read only this).
@@ -405,14 +611,54 @@ int main(int argc, char** argv) {
                                {"rotation", fe.visual.textureRotationDeg}});
         const auto& pw = appShell.patternWorkspace();
         const auto& f = simulation.fitReport();
-        const bool busy = simulation.fitting() || simulation.outfitJob().busy() || simulation.documentOutfitPending() || simulation.outfitBuildBusy();
+        const bool busy = simulation.garmentWorkPending();
+        // Phase 16: the garment work in the background and the garment on the avatar.
+        const auto work = clo3d::ui::garmentWork(simulation);
+        const auto& fj = simulation.fitJob();
+        const char* jobStates[] = {"idle", "running", "ready", "failed", "cancelled"};
+        json fitJob = {{"state", jobStates[static_cast<int>(fj.state())]}, {"phase", fj.phase()}, {"progress", fj.progress()}, {"step", fj.live().step.load()},
+                       {"max_steps", fj.live().maxSteps.load()}, {"target", simulation.fitTargetName()}, {"stopping", fj.cancelRequested()},
+                       {"matches_document", simulation.fitMatchesDocument()}, {"text", work.text}, {"worn_text", work.worn},
+                       {"workers", fj.workers() + simulation.documentOutfitJob().workers() + simulation.outfitJob().workers()},
+                       {"restarts", simulation.garmentWorkRestarts()}};
+        json worn = {{"has", simulation.garmentInstalled()}, {"name", simulation.installedName()}, {"kind", clo3d::garmentKindName(simulation.installedKind())},
+                     {"for_document", simulation.installedForDocument()}, {"installs", simulation.garmentInstalls()},
+                     {"install_ms", simulation.lastInstallMs()}, {"latency_ms", simulation.lastInstallLatencyMs()},
+                     {"particles", simulation.garmentInstalled() ? simulation.sewnGarment().flatMesh.vertices.size() : 0}};
+        json view = {{"clip", simulation.motion().clipName(static_cast<size_t>(std::max(0, simulation.motion().clipIndex())))}, {"playing", simulation.motion().playing()},
+                     {"time", simulation.motion().timeSeconds()}, {"rest", simulation.motion().inRestPose()}, {"simulating", simulation.isSimulating()},
+                     {"camera_yaw", appShell.camera().yaw}, {"correctives", simulation.poseCorrectives()}};
+        // Phase 15: the settings outside the document, their question, and recovery copies.
+        json settings;
+        for (Ctx::Kind k : {Ctx::Saree, Ctx::Footwear, Ctx::Accessories, Ctx::Uniform})
+            settings[k == Ctx::Saree ? "saree" : k == Ctx::Footwear ? "footwear" : k == Ctx::Uniform ? "uniform" : "accessories"] =
+                {{"dirty", contexts.dirty(k)}, {"path", contexts.path(k)}, {"can_undo", contexts.canUndo(k)}, {"can_redo", contexts.canRedo(k)},
+                 {"values", json::parse(contexts.content(k))}};
+        settings["pending"] = contexts.pending() != nullptr;
+        settings["pending_action"] = contexts.pending() ? contexts.pending()->action : std::string();
+        const auto rs = recovery.stats();
+        json offers = json::array();
+        for (const auto& o : recovery.offers()) offers.push_back({{"readable", o.copy.readable}, {"error", o.copy.error}, {"lines", o.lines}});
+        json recoveryState = {{"active", recovery.active()}, {"has_copy", recovery.hasCopy()}, {"writes", rs.writes}, {"failures", rs.failures},
+                              {"write_ms", rs.lastMs}, {"capture_ms", recovery.lastCaptureMs()}, {"reason", recovery.lastReason()}, {"offers", offers}};
+        const auto sceneBounds = appShell.sceneOverlayBounds();
         return json{{"busy", busy},
+                    {"fit_job", fitJob},
+                    {"worn", worn},
+                    {"view", view},
+                    {"scene_rect", {static_cast<int>(sceneBounds.originX), static_cast<int>(sceneBounds.originY), static_cast<int>(sceneBounds.originX + sceneBounds.width),
+                                    static_cast<int>(sceneBounds.originY + sceneBounds.height)}},
+                    {"settings", settings},
+                    {"recovery", recoveryState},
+                    {"inspection", simulation.hasFitReport() ? clo3d::inspect::toJson(simulation.inspection()) : json()},
+                    {"build_error", simulation.buildError()},
+                    {"design", d.pattern.design},
                     {"doc", {{"kind", d.garmentKind}, {"name", d.name}, {"revision", d.revision}, {"dirty", simulation.documentDirty()},
                              {"can_undo", simulation.canUndoDocument()}, {"can_redo", simulation.canRedoDocument()}, {"path", simulation.documentPath()},
                              {"instance_count", d.instances.size()}, {"instances", inst}, {"fabric_count", d.fabrics.size()},
                              {"fabrics", fabrics}, {"fingerprint", d.construction.fingerprintHex}}},
                     {"pattern", {{"preview", pw.texturePreviewEnabled()}, {"textured_pieces", pw.texturedPieces()},
-                                 {"texture_problems", pw.textureProblems()}}},
+                                 {"texture_problems", pw.textureProblems()}, {"textured_rect", pw.texturedRect()}}},
                     {"panel", {{"feedback", panel.feedback()}, {"feedback_kind", panel.feedbackKind()}, {"selected", panel.selected()},
                                {"render_ok", panel.lastRenderOk()}, {"render_path", panel.lastRenderPath()}, {"texture", panel.textureShown()},
                                {"texture_ok", panel.textureShownOk()}}},
@@ -427,7 +673,7 @@ int main(int argc, char** argv) {
                                    {"stale_results", simulation.staleJobResultsDiscarded()},
                                    {"history_reuse", simulation.historyStepsReusingFit()},
                                    {"history_rebuild", simulation.historyStepsRebuilding()},
-                                   {"job_revision", simulation.documentOutfitJob().revision()},
+                                   {"job_revision", simulation.documentOutfitJob().owner().revision},
                                    {"installed_matches", !simulation.installedBuildKey().empty() &&
                                                          simulation.installedBuildKey() == simulation.currentBuildKey()}}},
                     {"build", {{"garments", r.parts.size()}, {"pose", r.pose.name}, {"composite", r.pose.composite}, {"parts", parts},
@@ -440,9 +686,44 @@ int main(int argc, char** argv) {
                     {"message", appShell.projectMessage()}};
     };
 
+    // The 3D scene is drawn from the 3D window's draw callback (menus, dialogs and tooltips then draw over it);
+    // --scene-after-ui keeps the previous order for comparison.
+    GlStateSnapshot sceneState;
+    int sceneFbW = 0, sceneFbH = 0;
+    std::vector<double> sceneMs, wholeMs;   // --frame-times
+    if (!launch.sceneAfterUi)
+        appShell.setSceneDraw([&]() {
+            sceneState.apply();
+            glViewport(0, 0, sceneFbW, sceneFbH);
+            if (launch.frameTimes) glFinish();
+            const auto sceneStart = std::chrono::steady_clock::now();
+            viewportRenderer.renderScene(simulation, appShell.sceneOverlayBounds(), sceneFbW, sceneFbH);
+            if (launch.frameTimes) {
+                glFinish();
+                sceneMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sceneStart).count());
+            }
+            sceneState.capture();
+        });
+
     // ── Main Loop ────────────────────────────────────────────────────────────
-    while (!glfwWindowShouldClose(window)) {
+    // Every way to close the window sets GLFW's close flag. It is a request: with unsaved changes the application asks
+    // first (AppShell::requestClose) and keeps running until the question is answered. Automated runs that finished
+    // (script done, --smoke-frames reached) close without a question.
+    bool automationFinished = false;
+    auto reportUiScript = [&]() {
+        const nlohmann::json st = uiState();
+        std::cout << "UI_SCRIPT " << (uiScript.passed() ? "PASSED" : "FAILED") << " " << uiScript.resultJson().dump() << "\n";
+        std::cout << "UI_FINAL_STATE " << st.dump() << std::endl;
+        exitCode = uiScript.passed() ? 0 : 3;
+    };
+    while (true) {
         glfwPollEvents();
+        if (automationFinished) break;
+        if (appShell.closeApproved() || (glfwWindowShouldClose(window) && appShell.requestClose())) {
+            if (!launch.uiScript.empty() && !uiScript.done()) { uiScript.appClosing(); reportUiScript(); }
+            break;
+        }
+        glfwSetWindowShouldClose(window, false);
 
         auto now = std::chrono::steady_clock::now();
         float frameDt = std::chrono::duration<float>(now - lastFrameTime).count();
@@ -451,7 +732,7 @@ int main(int argc, char** argv) {
         if (launch.smokeFrames >= 0 || !launch.uiScript.empty()) frameDt = 1.0f / 60.0f;  // reproducible automated runs
 
         // Automated runs start motion/simulation once the garment fit is complete.
-        const bool preparing = simulation.fitting() || simulation.outfitJob().busy() || simulation.documentOutfitPending() || footwear.busy();
+        const bool preparing = simulation.garmentWorkPending() || footwear.busy();
         if (!launchMotionStarted && !preparing && (launch.simulate || !launch.clip.empty() || !launch.bvh.empty())) {
             if (!launch.clip.empty() || !launch.bvh.empty()) simulation.motion().setPlaying(true);
             simulation.isSimulating() = launch.simulate;
@@ -479,7 +760,10 @@ int main(int argc, char** argv) {
             window, appState, commandHistory, simulation,
             simulation.lastStepMs()
         );
+        contexts.observe(!ImGui::IsAnyItemActive());
+        recovery.tick(glfwGetTime());
 
+        double scriptMs = 0.0;   // the script's own work is not part of the measured frame
         int w, h;
         glfwGetFramebufferSize(window, &w, &h);
         glViewport(0, 0, w, h);
@@ -487,8 +771,15 @@ int main(int argc, char** argv) {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         ImGui::Render();
         if (!launch.uiScript.empty()) clo3d::uitest::frameEnded();
+        sceneFbW = w;
+        sceneFbH = h;
+        if (!sceneState.valid) sceneState.capture();   // first frame: the state the scene would have started from
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        viewportRenderer.renderScene(simulation, appShell.sceneOverlayBounds(), w, h);
+        if (launch.sceneAfterUi) viewportRenderer.renderScene(simulation, appShell.sceneOverlayBounds(), w, h);
+        if (launch.frameTimes) {
+            glFinish();
+            wholeMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now).count());
+        }
         // 3D scene region capture (UI "Render image" and --render): the scene's scissor rectangle only, no UI.
         auto captureScene = [&](const std::string& file) {
             const auto ob = appShell.sceneOverlayBounds();
@@ -513,17 +804,16 @@ int main(int argc, char** argv) {
             if (appShell.consumeCaptureRequest(capturePath)) appShell.reportCapture(captureScene(capturePath), capturePath);
         }
         if (!launch.uiScript.empty() && !uiScript.done()) {
+            const auto scriptStart = std::chrono::steady_clock::now();
             uiScript.afterFrame(uiState);
+            scriptMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scriptStart).count();
             if (uiScript.done()) {
-                const nlohmann::json st = uiState();
-                std::cout << "UI_SCRIPT " << (uiScript.passed() ? "PASSED" : "FAILED") << " " << uiScript.resultJson().dump() << "\n";
-                std::cout << "UI_FINAL_STATE " << st.dump() << std::endl;
-                exitCode = uiScript.passed() ? 0 : 3;
-                glfwSetWindowShouldClose(window, true);
+                reportUiScript();
+                automationFinished = true;
             }
         }
 
-        if (launch.smokeFrames >= 0 && !(launch.waitFit && (simulation.fitting() || simulation.outfitJob().busy() || simulation.documentOutfitPending() || footwear.busy()))) {
+        if (launch.smokeFrames >= 0 && !(launch.waitFit && (simulation.garmentWorkPending() || footwear.busy()))) {
             ++smokeFrame;
             if (!launch.screenshot.empty() && std::find(launch.captureFrames.begin(), launch.captureFrames.end(), smokeFrame) != launch.captureFrames.end()) {
                 std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 3);
@@ -556,11 +846,33 @@ int main(int argc, char** argv) {
                           << " inside_body=" << r.penetration.penetrating << "/" << r.penetration.particles
                           << " clip=" << simulation.motion().clipName(simulation.motion().clipIndex())
                           << " t=" << simulation.motion().timeSeconds() << "\n";
-                glfwSetWindowShouldClose(window, true);
+                if (launch.frameTimes) {
+                    // The last frames only: the ones before them ran during the fit or filled the caches.
+                    auto line = [&](const char* name, std::vector<double> v) {
+                        const size_t keep = std::min(v.size(), static_cast<size_t>(std::max(1, launch.smokeFrames * 3 / 4)));
+                        v.erase(v.begin(), v.end() - static_cast<std::ptrdiff_t>(keep));
+                        if (v.empty()) return;
+                        std::sort(v.begin(), v.end());
+                        std::cout << "FRAME_TIMES " << name << " frames=" << v.size() << " median_ms=" << v[v.size() / 2]
+                                  << " p95_ms=" << v[v.size() * 95 / 100] << " max_ms=" << v.back() << "\n";
+                    };
+                    line("scene", sceneMs);
+                    line("frame", wholeMs);
+                    std::cout << "FRAME_TIMES gpu=\"" << reinterpret_cast<const char*>(glGetString(GL_RENDERER)) << "\" window=" << w << "x" << h << "\n";
+                }
+                automationFinished = true;
             }
         }
+        uiScript.frameTime(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now).count() - scriptMs);
         glfwSwapBuffers(window);
     }
+    // Closed normally: the user saved or discarded everything, so no recovery copy is left. The window goes first: an
+    // assistant request still under way may take seconds to end.
+    recovery.closeNormally();
+#ifdef _WIN32
+    g_recovery = nullptr;
+#endif
+    glfwHideWindow(window);
 
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();

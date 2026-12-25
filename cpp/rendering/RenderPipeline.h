@@ -4,6 +4,7 @@
 #include "LightingSystem.h"
 #include "ClothRenderer.h"
 #include "CharacterShaders.h"
+#include "StudioPass.h"
 #include <glm/gtc/type_ptr.hpp>
 #include <map>
 #include <memory>
@@ -29,7 +30,7 @@ struct RenderSettings {
     float exposure = 1.0f;
 };
 
-enum class SurfaceShadingMode { Cloth = 0, Skin = 1, Normals = 2, Flat = 3 };
+enum class SurfaceShadingMode { Cloth = 0, Skin = 1, Normals = 2, Flat = 3, Measure = 4 };
 
 // Studio lighting for the character viewport (directions point TOWARD the light; colours are linear radiance).
 struct ViewportLighting {
@@ -74,6 +75,7 @@ struct RenderFrame {
     Vec3 cameraPosition{0.0f, 1.0f, 3.3f};
     ViewportLighting viewportLighting;
     int shadingOverride = -1;   // -1: material decides (skin/cloth); otherwise a SurfaceShadingMode
+    bool smoothSurface = false; // studio frames: draw this mesh as curved patches (cloth)
 };
 
 class RenderPipeline {
@@ -96,9 +98,35 @@ public:
     void drawMesh(int slot, const RenderFrame& frame, const std::vector<Vec3>& positions, const std::vector<Vec2>& uvs,
                   const std::vector<uint32_t>& indices, const std::vector<Vec3>* normals = nullptr, bool wireframe = false) {
         ClothRenderer& r = renderer(slot);
+        if (collecting_) {   // a slot's buffers are used again within the frame: what it holds has to be drawn first
+            for (const Item& i : items_) if (i.renderer == &r) { flushStudio(); break; }
+        }
         r.updateMeshData(positions, uvs, indices, normals);
-        drawWithFrame(r, frame, wireframe);
+        if (collecting_) items_.push_back({&r, frame, wireframe, m_surfaceShaderOverride});
+        else drawWithFrame(r, frame, wireframe);
     }
+
+    // Studio frames (StudioPass.h): between begin and end, drawMesh and drawFloor only collect what is drawn; the end
+    // renders the shadow maps and then the frame, anti-aliased, into the viewport rectangle (window pixels, origin at the
+    // bottom left). False: not available here, and drawing goes on directly as always.
+    bool beginStudio(int x, int y, int width, int height, const Vec3& background) {
+        if (width < 1 || height < 1 || !studio_.initialize()) return false;
+        studioX_ = x; studioY_ = y; m_width = width; m_height = height;
+        background_ = background;
+        items_.clear();
+        floor_ = false;
+        targetOpen_ = false;
+        collecting_ = true;
+        return true;
+    }
+    void endStudio() {
+        if (!collecting_) return;
+        flushStudio();
+        collecting_ = false;
+        if (multisampled_) studio_.resolve(studioX_, studioY_);
+        PipelineStateCache::instance().invalidate();
+    }
+    bool studioTessellates() const { return studio_.tessellation(); }
 
     // Legacy entry points (single slot) kept for existing callers.
     void executePasses(const RenderFrame& frame, const std::vector<Vec3>& positions, const std::vector<Vec2>& uvs, const std::vector<uint32_t>& indices) {
@@ -113,6 +141,11 @@ public:
     }
 
     void drawFloor(const RenderFrame& frame, const Vec2& shadowCenter, float shadowRadius, const Vec3& backgroundSrgb) {
+        if (collecting_) {
+            floor_ = true;
+            floorFrame_ = frame; floorCenter_ = shadowCenter; floorRadius_ = shadowRadius; floorBackground_ = backgroundSrgb;
+            return;
+        }
         auto shader = ShaderManager::instance().getShader("FloorShader");
         if (!shader || !m_floorVao) return;
         const Mat4 viewProj = frame.projection * frame.view;
@@ -122,6 +155,7 @@ public:
         shader->setUniform1f("u_ShadowRadius", shadowRadius);
         shader->setUniform3f("u_Background", backgroundSrgb.x, backgroundSrgb.y, backgroundSrgb.z);
         shader->setUniform2f("u_Focus", shadowCenter.x, shadowCenter.y);
+        studio_.apply(*shader, studioShading_);
         PipelineStateCache::instance().setCullFace(false);
         glBindVertexArray(m_floorVao);
         if (glDrawArrays) glDrawArrays(GL_TRIANGLES, 0, 6);
@@ -134,6 +168,7 @@ public:
     void shutdown() {
         for (auto& [slot, r] : m_renderers) if (r) r->cleanup();
         m_renderers.clear();
+        studio_.release();
         if (m_floorVbo) { glDeleteBuffers(1, &m_floorVbo); m_floorVbo = 0; }
         if (m_floorVao) { glDeleteVertexArrays(1, &m_floorVao); m_floorVao = 0; }
     }
@@ -151,8 +186,55 @@ private:
         return *r;
     }
 
+    struct Item { ClothRenderer* renderer; RenderFrame frame; bool wireframe; const char* shader; };
+
+    // Draws what was collected. The maps hold the geometry of this batch only, so a frame is one batch unless a slot is reused.
+    void flushStudio() {
+        if (!targetOpen_) {
+            multisampled_ = studio_.beginTarget(m_width, m_height);
+            targetOpen_ = true;
+            const int x = multisampled_ ? 0 : studioX_, y = multisampled_ ? 0 : studioY_;
+            if (multisampled_) glDisable(0x0C11 /* GL_SCISSOR_TEST */);
+            glViewport(x, y, m_width, m_height);
+            glClearColor(background_.x, background_.y, background_.z, 1.0f);
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(GL_TRUE);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        }
+        if (items_.empty() && !floor_) return;
+        Vec3 lo(1e9f), hi(-1e9f), key(0, 1, 0);
+        for (const Item& i : items_) {
+            if (i.renderer->indexCount() == 0) continue;
+            lo = glm::min(lo, i.renderer->getBounds().minCorner);
+            hi = glm::max(hi, i.renderer->getBounds().maxCorner);
+            key = i.frame.viewportLighting.keyDirection;
+        }
+        if (lo.x > hi.x) { lo = Vec3(-1.0f); hi = Vec3(1.0f); }
+        studio_.aim(lo, hi, key);
+        studio_.renderMaps([&] { for (const Item& i : items_) i.renderer->drawGeometry(false); });
+        const int x = multisampled_ ? 0 : studioX_, y = multisampled_ ? 0 : studioY_;
+        glViewport(x, y, m_width, m_height);
+        collecting_ = false;
+        studioShading_ = true;
+        if (floor_) { drawFloor(floorFrame_, floorCenter_, floorRadius_, floorBackground_); floor_ = false; }
+        const char* active = m_surfaceShaderOverride;
+        size_t smooth = 0;
+        for (const Item& i : items_) if (i.frame.smoothSurface) smooth += i.renderer->indexCount() / 3;
+        tessLevel_ = smooth > 24000 ? 2.0f : smooth > 9000 ? 3.0f : 4.0f;
+        for (const Item& i : items_) {
+            m_surfaceShaderOverride = i.shader;
+            drawWithFrame(*i.renderer, i.frame, i.wireframe);
+        }
+        m_surfaceShaderOverride = active;
+        studioShading_ = false;
+        collecting_ = true;
+        items_.clear();
+    }
+
     void drawWithFrame(ClothRenderer& r, const RenderFrame& frame, bool wireframe) {
-        auto shader = ShaderManager::instance().getShader(m_surfaceShaderOverride ? m_surfaceShaderOverride : "CharacterSurfaceShader");
+        // Curved patches only for shaded cloth: the wireframe and the normal view show the simulated triangles.
+        const bool patches = studioShading_ && frame.smoothSurface && !wireframe && frame.shadingOverride < 0 && !m_surfaceShaderOverride && studio_.tessellation();
+        auto shader = ShaderManager::instance().getShader(m_surfaceShaderOverride ? m_surfaceShaderOverride : patches ? "StudioSurface" : "CharacterSurfaceShader");
         if (!shader) return;
         const Mat4 model(1.0f);
         const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(model)));
@@ -174,7 +256,9 @@ private:
         shader->setUniform1f("u_Exposure", frame.settings.exposure);
         const int mode = frame.shadingOverride >= 0 ? frame.shadingOverride
                        : (frame.fabricMaterial.skinShading ? static_cast<int>(SurfaceShadingMode::Skin) : static_cast<int>(SurfaceShadingMode::Cloth));
-        r.draw(frame.fabricMaterial, *shader, mode);
+        studio_.apply(*shader, studioShading_);
+        if (patches) shader->setUniform1f("u_TessLevel", tessLevel_);
+        r.draw(frame.fabricMaterial, *shader, mode, patches);
         if (wireframe && glPolygonMode && glPolygonOffset) {
             // Overlay: lines drawn slightly in front of the shaded surface.
             glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
@@ -207,6 +291,15 @@ private:
     GLuint m_floorVao = 0;
     GLuint m_floorVbo = 0;
     const char* m_surfaceShaderOverride = nullptr;
+    StudioPass studio_;
+    std::vector<Item> items_;
+    bool collecting_ = false, studioShading_ = false, targetOpen_ = false, multisampled_ = false, floor_ = false;
+    int studioX_ = 0, studioY_ = 0;
+    float tessLevel_ = 4.0f;
+    Vec3 background_{0.0f}, floorBackground_{0.0f};
+    RenderFrame floorFrame_;
+    Vec2 floorCenter_{0.0f};
+    float floorRadius_ = 0.0f;
 };
 
 } // namespace clo3d

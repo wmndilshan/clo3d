@@ -1,0 +1,14 @@
+{
+  "name": "After a normal close nothing is offered; a session end is copied (phase 15; run 3 of recovery_kill_restart.cmake)",
+  "steps": [
+    {"wait_frames": 3},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/recovery/active", "eq": true}, {"ptr": "/recovery/offers", "eq": []}]},
+    {"reveal": "New empty outfit", "by_clicking": "##>", "window": "Character & Garment Studio", "max": 12},
+    {"wait_frames": 2},
+    {"click": "New empty outfit", "window": "Character & Garment Studio"},
+    {"end_session": true},
+    {"expect": [{"ptr": "/recovery/reason", "eq": "session end"}, {"ptr": "/recovery/writes", "ge": 1}, {"ptr": "/doc/dirty", "eq": true}, {"ptr": "/lifecycle/pending", "eq": false}]},
+    {"kill_process": true}
+  ]
+}

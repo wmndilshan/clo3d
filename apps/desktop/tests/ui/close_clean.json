@@ -1,0 +1,11 @@
+{
+  "name": "Closing with nothing unsaved, and after Discard: no further question (phase 14)",
+  "clean": [],
+  "steps": [
+    {"wait_frames": 3},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/doc/dirty", "eq": false}]},
+    {"close_window": true},
+    {"expect_exit": true}
+  ]
+}

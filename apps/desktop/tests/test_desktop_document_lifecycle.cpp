@@ -2,7 +2,7 @@
 //
 // Drives the REAL desktop SimulationSession (the object the application's panels call; no window, no GL context) with
 // one-garment outfits whose background builds (DocumentOutfitJob) are held at known points by the job's test hook:
-// "assemble_begin" (before any work) or "publish" (result computed, not yet visible). Every interleaving below is
+// "begin" (before any work) or "publish" (result computed, not yet visible). Every interleaving below is
 // therefore reproduced exactly, without sleeps or machine load.
 //   1. dirty document + active rebuild + New            -> asks; the build completing does not hide or answer it
 //   2. dirty document + active rebuild + Open           -> asks; Discard stops the build and opens the file
@@ -13,6 +13,10 @@
 //   7. failures and cancellation (cancel, refused plan, invalid / corrupt replacement file, rejected command)
 //   8. undo / redo invalidation (render-only, construction, during a build) and latencies
 //   9. seeded interleaving stress with invariant checks after every step
+//  10. a build that throws on its worker thread        -> reported; application, document and installed fit survive
+//  11. closing the application with unsaved changes     -> the same guard (Save / Discard / Cancel, repeated, stale)
+//  12. saving over a file that holds something else     -> that content is kept in <path>.history/
+//  13. switching to a garment without a document (saree outfit file, legacy shell) -> asks once, not again
 #include <glad/glad.h>
 #include <condition_variable>
 #include <cstring>
@@ -22,6 +26,7 @@
 #include <mutex>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <thread>
 #include "SimulationSession.h"
 #include "cpp/core/TestCheck.h"
@@ -34,22 +39,28 @@ using RS = SimulationSession::ReplaceStatus;
 
 namespace {
 
-// Holds a background build at "assemble_begin" (0) or "publish" (1) until released or cancelled.
+// Holds a background build at "begin" (0) or "publish" (1) until released or cancelled.
 class Gate {
 public:
     static int index(const char* point) { return std::strcmp(point, "publish") == 0 ? 1 : 0; }
-    void hook(const char* point, const DocumentOutfitJob& job) {
+    void hook(const char* point, const DocumentOutfitJob::Run& run) {
         const int i = index(point);
         std::unique_lock<std::mutex> l(m_);
         if (!hold_[i]) return;
         ++arrived_[i];
-        ++waiting_;
+        const bool ignoreCancel = ignoreCancel_;
+        waiting_.push_back(&run);
         cv_.notify_all();
-        // Wakes on release, or when the session cancels the job (cancel() joins this thread: it must return).
-        while (released_[i] == 0 && !job.cancelRequested()) cv_.wait_for(l, std::chrono::milliseconds(1));
-        if (released_[i] > 0) --released_[i];
-        --waiting_;
+        // Wakes on release, or when the session cancels this build. Since phase 15 a cancelled build may still be on its
+        // way out while the next one is held here: it must not take the release (or the failure) meant for that one.
+        while (released_[i] == 0 && (ignoreCancel || !run.cancelRequested())) cv_.wait_for(l, std::chrono::milliseconds(1));
+        waiting_.erase(std::find(waiting_.begin(), waiting_.end(), &run));
+        if (run.cancelRequested() && !ignoreCancel) return;
+        --released_[i];
+        if (throw_[i]) { throw_[i] = false; throw std::runtime_error("injected build failure"); }
     }
+    // The next build held at point i throws there once released.
+    void failNext(int i) { std::lock_guard<std::mutex> l(m_); throw_[i] = true; }
     void hold(int i, bool on) { std::lock_guard<std::mutex> l(m_); hold_[i] = on; }
     // Waits (no timing assumption beyond a generous failure timeout) until one more build reached point i.
     void expectArrival(int i) {
@@ -59,10 +70,16 @@ public:
         ++consumed_[i];
     }
     void release(int i) { std::lock_guard<std::mutex> l(m_); ++released_[i]; cv_.notify_all(); }
-    bool waiting() { std::lock_guard<std::mutex> l(m_); return waiting_ > 0; }
+    // A build that has not been cancelled is held.
+    bool waiting() {
+        std::lock_guard<std::mutex> l(m_);
+        return std::any_of(waiting_.begin(), waiting_.end(), [](const DocumentOutfitJob::Run* r) { return !r->cancelRequested(); });
+    }
+    // Builds held from now on stay held when cancelled (a worker that is slow to notice).
+    void ignoreCancel(bool on) { std::lock_guard<std::mutex> l(m_); ignoreCancel_ = on; }
     void reset() {
         std::lock_guard<std::mutex> l(m_);
-        hold_[0] = hold_[1] = false;
+        hold_[0] = hold_[1] = throw_[0] = throw_[1] = false;
         released_[0] = released_[1] = 0;
         consumed_[0] = arrived_[0];
         consumed_[1] = arrived_[1];
@@ -70,9 +87,10 @@ public:
 private:
     std::mutex m_;
     std::condition_variable cv_;
-    bool hold_[2] = {false, false};
+    bool hold_[2] = {false, false}, throw_[2] = {false, false};
     int arrived_[2] = {0, 0}, consumed_[2] = {0, 0}, released_[2] = {0, 0};
-    int waiting_ = 0;
+    std::vector<const DocumentOutfitJob::Run*> waiting_;
+    bool ignoreCancel_ = false;
 };
 
 SimulationSession* S = nullptr;
@@ -85,10 +103,13 @@ double msSince(std::chrono::steady_clock::time_point t0) {
 json tee() { return json::array({{{"style", "fitted_tee"}, {"layer", 0}}}); }
 std::string docJson() { return doc::toJson(S->garmentDocument()).dump(); }
 const std::string& instanceName() { return S->garmentDocument().instances.front().garment.name; }
-// Waits for the background build to leave Building, then lets the session poll it (install / discard / report).
+// Waits for the background build to leave Building, then lets the session poll it (fit / discard / report), then the same for the
+// final fit, which since phase 16 runs in the background too and ends with the installation (two steps long here, see main()).
 void settle() {
     while (S->documentOutfitJob().busy()) std::this_thread::yield();
     S->advance(1.0f / 60.0f);
+    while (S->fitJob().busy()) std::this_thread::yield();
+    if (S->fitting()) S->advance(1.0f / 60.0f);
 }
 bool command(const json& c) { std::string m; return S->applyDesignCommand(c, m); }
 void rename(const std::string& name) { CLO3D_CHECK(command({{"op", "rename_garment"}, {"instance", "g1"}, {"name", name}})); }
@@ -355,8 +376,7 @@ void scenarioFailures() {
     const uint64_t epoch = S->documentEpoch();
     CLO3D_CHECK(!command({{"op", "rename_garment"}, {"instance", "g9"}, {"name", "x"}}));
     CLO3D_CHECK(docJson() == clean && !S->documentDirty() && S->documentEpoch() == epoch);
-    std::printf("SCENARIO 7 cancel, refused plan, invalid / corrupt replacement, rejected command: PASS "
-                "(a failing background fit could not be induced deterministically: not reproduced)\n");
+    std::printf("SCENARIO 7 cancel, refused plan, invalid / corrupt replacement, rejected command: PASS\n");
 }
 
 void scenarioUndoRedo() {
@@ -417,6 +437,145 @@ void scenarioUndoRedo() {
     std::printf("SCENARIO 8 undo/redo invalidation: render-only and return-to-installed reuse the fit, construction rebuilds: PASS\n");
 }
 
+// An exception on the worker, before the assembly (0) and after it (1: result computed, not yet published).
+void scenarioBuildThrows() {
+    for (int point = 0; point < 2; ++point) {
+        freshTee("S10 outfit");
+        rename("S10 unsaved tee");
+        const std::string before = docJson(), installed = S->installedBuildKey();
+        const uint64_t gen = S->documentGeneration();
+        gate.failNext(point);
+        heldBuild(point);
+        std::string m;
+        CLO3D_CHECK(!S->newOutfitDocument("S10 next", tee(), m, true));   // asked while the failing build runs
+        gate.release(point);
+        settle();
+        CLO3D_CHECK(S->status() == "Outfit: BUILD_EXCEPTION: injected build failure");
+        CLO3D_CHECK(docJson() == before && S->documentDirty() && S->documentGeneration() == gen && S->replacementPending());
+        CLO3D_CHECK(S->installedBuildKey() == installed && !S->patternBuildStale());   // the installed fit is of this state
+        CLO3D_CHECK(S->resolvePendingReplacement(Choice::Cancel, m));
+        CLO3D_CHECK(S->buildPatternNow(m));   // the job is usable again
+        settle();
+        CLO3D_CHECK(S->installedBuildKey() == S->currentBuildKey() && instanceName() == "S10 unsaved tee");
+    }
+    std::printf("SCENARIO 10 build throws (2 points): reported as failed, document and question kept, next build works: PASS\n");
+}
+
+// What AppShell::requestClose does: closing is a guarded action like New / Open.
+void scenarioClose() {
+    int closed = 0;
+    std::string m;
+    auto close = [&] { return S->replaceDocument("Close", [&closed](std::string&) { ++closed; return true; }, m); };
+    freshTee("S11 outfit");
+    rename("S11 unsaved");
+    heldBuild(0);
+    const std::string before = docJson();
+    CLO3D_CHECK(!close() && S->lastReplaceStatus() == RS::NeedsConfirmation);
+    for (int i = 0; i < 100; ++i) CLO3D_CHECK(!close() && S->lastReplaceStatus() == RS::ConfirmationPending);
+    CLO3D_CHECK(S->resolvePendingReplacement(Choice::Cancel, m) && closed == 0 && docJson() == before);
+    CLO3D_CHECK(!close());
+    rename("S11 edited after the question");
+    CLO3D_CHECK(!S->resolvePendingReplacement(Choice::Discard, m) && S->lastReplaceStatus() == RS::StaleConfirmation && closed == 0);
+    CLO3D_CHECK(!close() && !S->resolvePendingReplacement(Choice::Save, m, tmpDir));   // the save fails: not closed
+    CLO3D_CHECK(S->lastReplaceStatus() == RS::SaveFailed && closed == 0 && S->documentDirty());
+    const std::string path = savePath("s11.clo3d.json");
+    CLO3D_CHECK(S->resolvePendingReplacement(Choice::Save, m, path) && closed == 1 && !S->documentDirty());
+    doc::GarmentDocument disk;
+    CLO3D_CHECK(doc::loadFromFile(path, disk).valid && disk.instances.front().garment.name == "S11 edited after the question");
+    CLO3D_CHECK(close() && closed == 2);          // saved: closes at once
+    rename("S11 again");
+    CLO3D_CHECK(!close() && S->resolvePendingReplacement(Choice::Discard, m) && closed == 3);
+    gate.reset();
+    S->cancelDocumentOutfitBuild();
+    settle();
+    std::printf("SCENARIO 11 close with unsaved changes: asked, repeated requests refused, stale / failed save keep it open: PASS\n");
+}
+
+std::string bytesOf(const std::string& path) {
+    std::string b;
+    CLO3D_CHECK(doc::lifecycle::readBytes(path, b));
+    return b;
+}
+size_t keptCopies(const std::string& path) {
+    std::error_code ec;
+    size_t n = 0;
+    for (auto it = std::filesystem::directory_iterator(path + ".history", ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) ++n;
+    return n;
+}
+void scenarioSaveOverOther() {
+    const std::string path = savePath("s12.clo3d.json");
+    freshTee("S12 first project");
+    saveAs(path);
+    rename("S12 own edit");
+    saveAs(path);
+    CLO3D_CHECK(keptCopies(path) == 0);           // our own file: no copies pile up
+    const std::string first = bytesOf(path);
+    // Another document saved to the same path (e.g. "Save and continue" with that path): the first one is kept.
+    freshTee("S12 second project");
+    std::string m;
+    CLO3D_CHECK(S->saveProjectDocument(path, m) && m.find(".history/") != std::string::npos && keptCopies(path) == 1);
+    bool found = false;
+    for (const auto& e : std::filesystem::directory_iterator(path + ".history")) found = found || bytesOf(e.path().string()) == first;
+    CLO3D_CHECK(found);
+    // Another program (agent, engine CLI) changed our file since: its version is kept too, whatever its revision number.
+    doc::GarmentDocument other;
+    CLO3D_CHECK(doc::loadFromFile(path, other).valid);
+    other.name = "S12 changed by the agent";
+    CLO3D_CHECK(doc::saveToFile(path, other).valid);
+    const std::string agent = bytesOf(path);
+    rename("S12 desktop edit");
+    CLO3D_CHECK(S->saveProjectDocument(path, m) && keptCopies(path) == 2);
+    found = false;
+    for (const auto& e : std::filesystem::directory_iterator(path + ".history")) found = found || bytesOf(e.path().string()) == agent;
+    CLO3D_CHECK(found);
+    // The previous content cannot be kept (its history directory's name is taken by a file): nothing is written.
+    const std::string blocked = savePath("s12b.clo3d.json");
+    std::filesystem::copy_file(path, blocked);
+    { std::ofstream f(blocked + ".history"); f << "x"; }
+    const std::string there = bytesOf(blocked);
+    rename("S12 not saved");
+    CLO3D_CHECK(!S->saveProjectDocument(blocked, m) && S->documentDirty() && S->documentPath() == path && bytesOf(blocked) == there);
+    std::printf("SCENARIO 12 save over another document / an externally changed file: previous content kept: PASS\n");
+}
+
+void scenarioNoDocumentGarments() {
+    const std::string saree = savePath("saree.json");
+    std::string m;
+    CLO3D_CHECK(S->saveOutfit(saree, m));
+    freshTee("S13 outfit");
+    rename("S13 unsaved");
+    const std::string before = docJson();
+    const float drape = S->outfit().design.palluStart;
+    CLO3D_CHECK(!S->loadOutfit(saree, m) && m.rfind("UNSAVED_CHANGES", 0) == 0);   // not reported as loaded
+    CLO3D_CHECK(docJson() == before && S->isOutfit() && S->outfit().design.palluStart == drape);
+    CLO3D_CHECK(S->resolvePendingReplacement(Choice::Discard, m) && !S->isOutfit());
+    CLO3D_CHECK(!S->hasUnsavedChanges() && !S->canUndoDocument());   // the discarded document is gone: not asked about again
+    CLO3D_CHECK(S->newOutfitDocument("S13 after", tee(), m, true) && S->lastReplaceStatus() == RS::Replaced);
+    settle();
+    std::printf("SCENARIO 13 garment without a document: asked once, discarded document not asked about again: PASS\n");
+}
+
+// A cancelled worker that is slow to stop neither delays the user nor reaches the next build (phase 15). The held worker
+// stands at "publish": it has a complete result for the old document.
+void scenarioSlowCancel() {
+    freshTee("S14 outfit");
+    const uint64_t stale = S->staleJobResultsDiscarded();
+    gate.ignoreCancel(true);
+    heldBuild(1);
+    gate.ignoreCancel(false);
+    std::string m;
+    freshTee("S14 replacement");                   // returns, builds and installs while the old worker is still held
+    CLO3D_CHECK(S->documentOutfitJob().stoppingWorkers() == 1);
+    const std::string before = docJson(), key = S->installedBuildKey();
+    const double assembled = S->outfitResult().milliseconds;   // identifies the installed build
+    gate.release(1);
+    while (S->documentOutfitJob().stoppingWorkers() != 0) std::this_thread::yield();
+    S->advance(1.0f / 60.0f);
+    CLO3D_CHECK(docJson() == before && S->installedBuildKey() == key && !S->patternBuildStale() && !S->documentOutfitPending());
+    CLO3D_CHECK(S->outfitResult().ok && S->outfitResult().milliseconds == assembled && S->staleJobResultsDiscarded() == stale);
+    std::printf("SCENARIO 14 cancelled worker still running: New did not wait, its result reached nothing: PASS\n");
+}
+
 // Seeded random interleavings. Invariants after every step:
 //   A  a replacement request on a document with unsaved changes never changes it (only an explicit answer can);
 //   B  a stale or missing answer never replaces;
@@ -432,7 +591,7 @@ void stress(int steps, unsigned seed) {
     int replacedByAnswer = 0, refusedRequests = 0;
     bool savedHere = false;
     auto checkBuildState = [&]() {
-        if (S->documentOutfitJob().busy() || S->documentOutfitPending()) return;   // only when no build is in flight
+        if (S->garmentWorkPending()) return;   // only when no build or fit is in flight
         const bool matches = !S->installedBuildKey().empty() && S->installedBuildKey() == S->currentBuildKey();
         if (S->isOutfit() && !S->outfitPlanError().empty() && !matches) { CLO3D_CHECK(S->patternBuildStale()); return; }
         if (S->isOutfit()) CLO3D_CHECK(S->patternBuildStale() == !matches);
@@ -505,11 +664,46 @@ void stress(int steps, unsigned seed) {
     }
     if (gate.waiting()) { gate.release(1); settle(); }
     if (S->documentOutfitJob().busy()) settle();
+    const bool open = S->replacementPending();   // the last steps may leave a question open: a new request is refused until it is answered
+    if (open) {
+        std::string m;
+        const std::string before = docJson();
+        if (S->hasUnsavedChanges()) CLO3D_CHECK(!S->newOutfitDocument("refused", tee(), m, true) && S->lastReplaceStatus() == RS::ConfirmationPending);
+        CLO3D_CHECK(S->resolvePendingReplacement(Choice::Cancel, m) && docJson() == before);
+    }
+    std::printf("STRESS end: question still open=%d\n", open ? 1 : 0);
     std::printf("STRESS seed=%u steps=%d rename=%d place=%d build=%d release=%d undo=%d redo=%d new=%d open=%d answer=%d cancel=%d save=%d "
                 "frames=%d rejected=%d | requests refused=%d replaced-by-answer=%d stale-results=%llu\n",
                 seed, steps, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6], counts[7], counts[8], counts[9],
                 counts[10], counts[11], counts[12], refusedRequests, replacedByAnswer,
                 static_cast<unsigned long long>(S->staleJobResultsDiscarded()));
+}
+
+// A panel edits the document while it draws it: the garment it was reading must outlive every kind of replacement until the
+// next frame. (The outfit panel crashed now and then after "Rename".)
+void scenarioEditWhileReading() {
+    freshTee("Read while edited");
+    settle();
+    const std::string name = "a name too long to be kept inside the string object itself";
+    rename(name);
+    auto held = [&](const std::function<void()>& edit) {
+        S->advance(1.0f / 60.0f);
+        CLO3D_CHECK(S->retiredDocuments() == 0);
+        const doc::GarmentInstance* inst = doc::findInstance(S->garmentDocument(), "g1");
+        const std::string was = inst->garment.name;
+        edit();
+        CLO3D_CHECK(S->retiredDocuments() >= 1);
+        CLO3D_CHECK(inst != doc::findInstance(S->garmentDocument(), "g1"));
+        CLO3D_CHECK(inst->garment.name == was && inst->instanceId == "g1");
+    };
+    std::string m;
+    held([&] { rename("another name that is too long for the string object itself"); });
+    held([&] { place(0.004); });
+    held([&] { CLO3D_CHECK(S->undoDocument(m)); });
+    held([&] { CLO3D_CHECK(S->redoDocument(m)); });
+    held([&] { if (!S->newOutfitDocument("Replaced while read", tee(), m, true)) CLO3D_CHECK(S->resolvePendingReplacement(Choice::Discard, m)); });
+    settle();
+    std::printf("SCENARIO edit while reading ok\n");
 }
 
 }   // namespace
@@ -525,7 +719,8 @@ int main() {
     const auto t0 = std::chrono::steady_clock::now();
     CLO3D_CHECK(S->initialize(err));
     std::printf("INIT ms=%.0f (registered tee document open, clean=%d)\n", msSince(t0), S->documentDirty() ? 0 : 1);
-    S->setDocumentJobTestHook([](const char* point, const DocumentOutfitJob& job) { gate.hook(point, job); });
+    S->setFitTestSettings([](FitSettings& f) { f.maxSteps = 2; });   // this test is about ownership, not about cloth
+    S->setDocumentJobTestHook([](const char* point, const DocumentOutfitJob::Run& run) { gate.hook(point, run); });
 
     scenarioDirtyRebuildNew();
     scenarioDirtyRebuildOpen();
@@ -535,11 +730,17 @@ int main() {
     scenarioSave();
     scenarioFailures();
     scenarioUndoRedo();
+    scenarioBuildThrows();
+    scenarioClose();
+    scenarioSaveOverOther();
+    scenarioNoDocumentGarments();
+    scenarioSlowCancel();
+    scenarioEditWhileReading();
     const auto ts = std::chrono::steady_clock::now();
     stress(400, 1405u);
     stress(400, 20261206u);
     std::printf("PERF stress_total_s=%.1f\n", msSince(ts) / 1000.0);
-    CLO3D_CHECK(!S->documentOutfitJob().busy());
+    CLO3D_CHECK(!S->garmentWorkPending());
     std::filesystem::remove_all(tmpDir);
     std::printf("test_desktop_document_lifecycle PASSED\n");
     std::fflush(stdout);

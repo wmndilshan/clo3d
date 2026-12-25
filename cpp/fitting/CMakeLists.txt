@@ -90,6 +90,26 @@ if(BUILD_TESTING)
     add_executable(test_document_lifecycle tests/test_document_lifecycle.cpp)
     target_link_libraries(test_document_lifecycle PRIVATE clo3d_fitting)
     add_test(NAME test_document_lifecycle COMMAND test_document_lifecycle)
+    # The final fit on a worker thread gives the same bits as on the main thread; cancel, restart, failures, bounded workers (phase 16).
+    add_executable(test_garment_fit_job tests/test_garment_fit_job.cpp)
+    target_link_libraries(test_garment_fit_job PRIVATE clo3d_fitting)
+    add_test(NAME test_garment_fit_job COMMAND test_garment_fit_job)
+    set_tests_properties(test_garment_fit_job PROPERTIES TIMEOUT 2400)
+    # Garments from a design: constrained meshing, every choice of the composer, the fit inspector (phase 17).
+    add_executable(test_garment_composer tests/test_garment_composer.cpp)
+    target_link_libraries(test_garment_composer PRIVATE clo3d_fitting)
+    add_test(NAME test_garment_composer COMMAND test_garment_composer)
+    set_tests_properties(test_garment_composer PROPERTIES TIMEOUT 1800)
+    # Darts, gathers, bands, collar, openings; pressed seams, contact friction; trousers in motion (phase 18).
+    add_executable(test_garment_construction tests/test_garment_construction.cpp)
+    target_link_libraries(test_garment_construction PRIVATE clo3d_fitting)
+    add_test(NAME test_garment_construction COMMAND test_garment_construction)
+    set_tests_properties(test_garment_construction PROPERTIES TIMEOUT 1800)
+    # Edit state of settings, atomic files, recovery copies (phase 15).
+    add_executable(test_editing_lifecycle tests/test_editing_lifecycle.cpp)
+    target_include_directories(test_editing_lifecycle PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(test_editing_lifecycle PRIVATE clo3d_fitting)
+    add_test(NAME test_editing_lifecycle COMMAND test_editing_lifecycle)
     # Fabric textures: decoder, document references, visual-only (phase 12).
     add_executable(test_fabric_texture tests/test_fabric_texture.cpp)
     target_link_libraries(test_fabric_texture PRIVATE clo3d_fitting)

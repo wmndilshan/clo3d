@@ -1,0 +1,23 @@
+{
+  "name": "Restart after the kill: restore the work (phase 15; run 2 of recovery_kill_restart.cmake)",
+  "steps": [
+    {"wait_frames": 3},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/recovery/offers/0/readable", "eq": true}, {"ptr": "/recovery/offers/0/lines/0", "contains": "newer than ui_recovery.clo3d.json"},
+                {"ptr": "/recovery/offers/0/lines/1", "contains": "Footwear"}, {"ptr": "/doc/dirty", "eq": false}]},
+    {"click": "Restore", "window": "Recovered work"},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/doc/instances/0/name", "eq": "Edited before the crash"}, {"ptr": "/doc/dirty", "eq": true}, {"ptr": "/doc/path", "eq": "ui_recovery.clo3d.json"},
+                {"ptr": "/doc/instance_count", "eq": 2}, {"ptr": "/fit/has", "eq": true},
+                {"ptr": "/settings/footwear/dirty", "eq": true}, {"ptr": "/recovery/offers", "eq": []}, {"ptr": "/recovery/has_copy", "eq": true}]},
+    {"log": "closing asks about the restored settings, then about the restored garment"},
+    {"close_window": true},
+    {"expect": [{"ptr": "/settings/pending", "eq": true}, {"ptr": "/settings/pending_action", "contains": "Close"}]},
+    {"wait_frames": 2},
+    {"set_text": "Save footwear to", "text": "ui_recovery_shoe.json", "window": "Unsaved settings"},
+    {"click": "Save and continue", "window": "Unsaved settings"},
+    {"expect": [{"ptr": "/settings/pending", "eq": false}, {"ptr": "/settings/footwear/dirty", "eq": false}, {"ptr": "/lifecycle/pending", "eq": true}, {"file": "ui_recovery_shoe.json", "min_bytes": 200}]},
+    {"click": "Save and continue", "window": "Unsaved changes"},
+    {"expect_exit": true}
+  ]
+}

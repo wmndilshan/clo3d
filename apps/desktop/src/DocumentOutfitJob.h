@@ -15,126 +15,41 @@
 // Ownership (phase 14): every job carries the Owner it was started for (the document generation and the build key of
 // the document state it builds). The session installs a result only if that owner is still the open document's state;
 // otherwise the result is discarded as stale. The job itself never touches the document.
-// Test hook (phase 14): an optional callback runs on the worker at "assemble_begin" and "publish" (before the result
+// Test hook (phase 14): an optional callback runs on the worker at "begin" and "publish" (before the result
 // becomes Ready), so tests can hold a build at a known point and interleave UI actions deterministically. Unset in
 // the application.
+// Failure containment: an exception on the worker (out of memory, a defect in a builder) ends the job as Failed
+// (BUILD_EXCEPTION). Escaping the thread it would terminate the application, and with it the user's unsaved edits.
+// Cancellation does not wait (phase 15): outfit::assemble notices a cancel only between fitting chunks and not while it
+// sets a garment up, so joining the worker held the main thread for up to half a second whenever a running build was
+// replaced (edit, undo, New, Open). Every build is a Run of its own, shared with its worker; a cancelled worker finishes
+// by itself and its result dies with its Run: nothing it does can reach a later build. At most kMaxRetired such workers
+// exist (then the oldest is waited for), and the destructor joins all of them.
 #include "cpp/fitting/OutfitBuilder.h"
-#include <atomic>
-#include <chrono>
-#include <functional>
-#include <mutex>
+#include "cpp/core/BackgroundJob.h"
 #include <string>
-#include <thread>
+#include <utility>
 
 namespace clo3d::ui {
 
-class DocumentOutfitJob {
+// The document state a build or fit belongs to.
+struct DocumentOwner {
+    uint64_t generation = 0;   // SimulationSession document generation (changes on every replacement)
+    std::string buildKey;      // doc::lifecycle::buildKey of the document state that was planned; empty: no document
+    uint64_t revision = 0;     // for messages
+};
+
+// The lifecycle (retired workers, states, test hook) is BackgroundJob's since phase 16.
+class DocumentOutfitJob : public BackgroundJob<outfit::Result, DocumentOwner> {
 public:
-    enum class State { Idle = 0, Building = 1, Ready = 2, Failed = 3, Cancelled = 4 };
-
-    DocumentOutfitJob() = default;
-    DocumentOutfitJob(const DocumentOutfitJob&) = delete;
-    DocumentOutfitJob& operator=(const DocumentOutfitJob&) = delete;
-    ~DocumentOutfitJob() { cancel(); }
-
-    // The document state a build belongs to.
-    struct Owner {
-        uint64_t generation = 0;   // SimulationSession document generation (changes on every replacement)
-        std::string buildKey;      // doc::lifecycle::buildKey of the document state that was planned
-        uint64_t revision = 0;     // for messages
-    };
-    using TestHook = std::function<void(const char* point, const DocumentOutfitJob& job)>;
-
     // `collider` is copied: pose it in plan.fitPoseClip first.
     void start(outfit::Plan plan, const DeformableBodyCollider& collider, Owner owner) {
-        cancel();
-        cancel_ = false;
-        progress_ = 0.0f;
-        state_ = State::Building;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            phase_ = "starting";
-            result_ = outfit::Result{};
-            error_.clear();
-            owner_ = std::move(owner);
-        }
-        started_ = std::chrono::steady_clock::now();
-        DeformableBodyCollider own = collider;
-        TestHook hook = testHook_;
-        worker_ = std::thread([this, hook, p = std::move(plan), col = std::move(own)]() mutable {
-            if (hook) hook("assemble_begin", *this);
-            outfit::Result r = outfit::assemble(std::move(p), col, [this](const char* phase, float f) {
-                {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    phase_ = phase;
-                }
-                progress_ = f;
-                return !cancel_.load();
-            });
-            if (hook) hook("publish", *this);
-            std::lock_guard<std::mutex> lock(mutex_);
-            buildMilliseconds_ = r.milliseconds;
-            if (cancel_) { state_ = State::Cancelled; error_ = "cancelled"; return; }
-            if (!r.ok) { error_ = r.errorCode + ": " + r.errorMessage; state_ = State::Failed; return; }
-            result_ = std::move(r);
-            state_ = State::Ready;
+        BackgroundJob::start(std::move(owner), [p = std::move(plan), col = collider](Run& run, outfit::Result& r, std::string& error) mutable {
+            r = outfit::assemble(std::move(p), col, [&run](const char* phase, float f) { return run.report(phase, f); });
+            if (!r.ok) error = r.errorCode + ": " + r.errorMessage;
+            return r.ok;
         });
     }
-
-    // Blocking: requests cancellation and joins the worker (outfit::assemble checks the flag between fitting chunks).
-    // lastCancelMilliseconds() reports how long the join took.
-    void cancel() {
-        if (worker_.joinable()) {
-            const auto t0 = std::chrono::steady_clock::now();
-            cancel_ = true;
-            worker_.join();
-            lastCancelMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        }
-        if (state_ == State::Building) state_ = State::Cancelled;
-    }
-    void requestCancel() { cancel_ = true; }
-    bool cancelRequested() const { return cancel_.load(); }
-    double lastCancelMilliseconds() const { return lastCancelMs_; }
-    void setTestHook(TestHook hook) { testHook_ = std::move(hook); }   // applies to jobs started afterwards
-
-    State state() const { return state_.load(); }
-    bool busy() const { return state_ == State::Building; }
-    float progress() const { return progress_.load(); }
-    std::string phase() const { std::lock_guard<std::mutex> lock(mutex_); return phase_; }
-    double seconds() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count(); }
-    double buildMilliseconds() const { std::lock_guard<std::mutex> lock(mutex_); return buildMilliseconds_; }
-    uint64_t revision() const { std::lock_guard<std::mutex> lock(mutex_); return owner_.revision; }
-    Owner owner() const { std::lock_guard<std::mutex> lock(mutex_); return owner_; }
-
-    bool take(outfit::Result& out) {
-        if (state_ != State::Ready) return false;
-        if (worker_.joinable()) worker_.join();
-        std::lock_guard<std::mutex> lock(mutex_);
-        out = std::move(result_);
-        result_ = outfit::Result{};
-        state_ = State::Idle;
-        return true;
-    }
-    std::string acknowledge() {
-        if (worker_.joinable() && state_ != State::Building) worker_.join();
-        std::lock_guard<std::mutex> lock(mutex_);
-        state_ = State::Idle;
-        return error_;
-    }
-
-private:
-    std::thread worker_;
-    std::atomic<State> state_{State::Idle};
-    std::atomic<float> progress_{0.0f};
-    std::atomic<bool> cancel_{false};
-    mutable std::mutex mutex_;
-    std::string phase_, error_;
-    outfit::Result result_;
-    double buildMilliseconds_ = 0.0;
-    double lastCancelMs_ = 0.0;
-    Owner owner_;
-    TestHook testHook_;
-    std::chrono::steady_clock::time_point started_;
 };
 
 }   // namespace clo3d::ui

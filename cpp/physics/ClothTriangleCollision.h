@@ -28,6 +28,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -50,6 +51,10 @@ struct ClothCollisionConfig {
     float queryRadius = 0.02f;                // layer contact search radius
     float layerRecoveryDepth = 0.75f;         // particles up to this x queryRadius behind the inner layer are recovered
     int passes = 1;
+    // Self-collision of a sewn garment (phase 17): particles sewn together count as one point, so a sewn particle is not
+    // pushed off the piece it is sewn to, and restExclusion is measured across seams as it is within a piece.
+    // false = the original behaviour (only the elements' own particles are neighbours; other panels are never excluded).
+    bool weldSeams = false;
     // Self-collision as contact constraints: detected once per substep after prediction (detectSelfContacts) and
     // solved after every constraint iteration (solveSelfContacts), interleaved with stretch / bending. false: one
     // projection per substep after the iterations (leaves the stretch violated where layers rest on each other).
@@ -260,6 +265,18 @@ public:
     // Particles held by an attachment to another cloth layer (e.g. a saree tuck on the petticoat) keep their offset
     // through that constraint and are not pushed by layer collision (the two would fight every substep).
     void setLayerExempt(const std::vector<uint8_t>& exempt) { layerExempt_ = exempt; }
+    const std::vector<std::vector<uint32_t>>& weldGroups() const { return weldGroups_; }
+    // One representative per group of particles sewn together (weldSeams).
+    void setWeld(std::vector<uint32_t> representative) {
+        weld_ = std::move(representative);
+        across_.clear();
+        weldGroups_.clear();
+        std::map<uint32_t, std::vector<uint32_t>> groups;
+        for (uint32_t i = 0; i < weld_.size(); ++i) if (weld_[i] != i) { auto& g = groups[weld_[i]]; if (g.empty()) g.push_back(weld_[i]); g.push_back(i); }
+        for (const auto& [root, g] : groups) weldGroups_.push_back(g);
+        for (const auto& [root, g] : groups)
+            for (uint32_t a : g) for (uint32_t b : g) if (a != b) across_[{panel_[a], panel_[b]}].push_back({rest_[a], rest_[b]});
+    }
 
     // Self pairs already in contact (or interpenetrating) in the given state - an initial drape is not guaranteed
     // intersection-free - are exempted: history-based contacts cannot untangle a pair that starts tangled and would
@@ -360,7 +377,11 @@ public:
         const auto t0 = std::chrono::steady_clock::now();
         for (int pass = 0; pass < std::max(1, cfg_.passes); ++pass) {
             for (const ClothLayerPair& lp : cfg_.layerPairs) layerPass(lp, P, P0, w, h, st, cfg_.layerInIterations);
-            if (!cfg_.selfInIterations) for (uint8_t l : cfg_.selfLayers) selfPass(l, P, P0, w, st);
+            if (cfg_.selfInIterations) continue;
+            if (weldGroups_.empty()) { for (uint8_t l : cfg_.selfLayers) selfPass(l, P, P0, w, st); continue; }
+            beforeP_ = P; beforeP0_ = P0;
+            for (uint8_t l : cfg_.selfLayers) selfPass(l, P, P0, w, st);
+            moveWeldsTogether(P, P0, w);
         }
         st.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         return st;
@@ -509,12 +530,36 @@ private:
         }
     }
 
+    // Whether the way from a point of one piece to the nearest point of an element of another, through a point where the
+    // two are sewn together, is shorter than restExclusion on the flat pattern.
+    template <class Nearest>
+    bool acrossSeam(uint32_t panelA, const Vec3& p, uint32_t panelB, Nearest&& nearest) const {
+        const auto it = across_.find({panelA, panelB});
+        if (it == across_.end()) return false;
+        for (const auto& [here, there] : it->second) {
+            const float way = glm::length(p - here);
+            if (way < cfg_.restExclusion && way + glm::length(there - nearest(there)) < cfg_.restExclusion) return true;
+        }
+        return false;
+    }
     bool restExcluded(uint32_t v, const Tri& t) const {
+        if (!weld_.empty() && acrossSeam(panel_[v], rest_[v], panel_[t[0]], [&](const Vec3& q) { return clothcollision::closestOnTriangle(q, rest_[t[0]], rest_[t[1]], rest_[t[2]]).q; })) return true;
         if (panel_[v] != panel_[t[0]]) return false;
         const clothcollision::TriPoint cp = clothcollision::closestOnTriangle(rest_[v], rest_[t[0]], rest_[t[1]], rest_[t[2]]);
         return glm::length(rest_[v] - cp.q) < cfg_.restExclusion;
     }
     bool restExcludedEdges(uint32_t a, uint32_t b, uint32_t c, uint32_t d) const {
+        if (!weld_.empty()) {
+            // Edge a-b against edge c-d by way of a sewn point: nearest rest points on both.
+            auto onSegment = [&](const Vec3& q, uint32_t p, uint32_t r) {
+                const Vec3 e = rest_[r] - rest_[p];
+                return rest_[p] + e * std::clamp(glm::dot(q - rest_[p], e) / std::max(glm::dot(e, e), 1e-14f), 0.0f, 1.0f);
+            };
+            const auto it = across_.find({panel_[a], panel_[c]});
+            if (it != across_.end())
+                for (const auto& [here, there] : it->second)
+                    if (glm::length(here - onSegment(here, a, b)) + glm::length(there - onSegment(there, c, d)) < cfg_.restExclusion) return true;
+        }
         if (panel_[a] != panel_[c]) return false;
         float s, t;
         clothcollision::closestSegments(rest_[a], rest_[b], rest_[c], rest_[d], s, t);
@@ -557,7 +602,19 @@ private:
         lo -= Vec3(pad); hi += Vec3(pad);
     }
 
-    void releaseSeparated(uint8_t l, const std::vector<Vec3>& P) {
+    // Points sewn together are one point of the garment: the contact pushes of a group are replaced by their mean, so
+    // contact moves a seam but never opens (or closes) it. A group with a fixed particle stays where it was.
+    void moveWeldsTogether(std::vector<Vec3>& P, std::vector<Vec3>& P0, const std::vector<float>& w) const {
+        for (const auto& g : weldGroups_) {
+            Vec3 d(0.0f), d0(0.0f);
+            bool fixed = false;
+            for (uint32_t i : g) { d += P[i] - beforeP_[i]; d0 += P0[i] - beforeP0_[i]; fixed = fixed || w[i] <= 0.0f; }
+            const float k = fixed ? 0.0f : 1.0f / static_cast<float>(g.size());
+            for (uint32_t i : g) { P[i] = beforeP_[i] + d * k; P0[i] = beforeP0_[i] + d0 * k; }
+        }
+    }
+
+    void releaseSeparated(const std::vector<Vec3>& P) {
         const float th = cfg_.selfThickness;
         for (auto it = exemptVT_.begin(); it != exemptVT_.end();) {
             const uint32_t i = static_cast<uint32_t>(*it >> 32), t = static_cast<uint32_t>(*it & 0xffffffffu);
@@ -565,9 +622,8 @@ private:
             const float d = glm::length(P[i] - clothcollision::closestOnTriangle(P[i], P[tr[0]], P[tr[1]], P[tr[2]]).q);
             it = d > 2.0f * th ? exemptVT_.erase(it) : std::next(it);
         }
-        const auto& E = layerEdges_[l];
         for (auto it = exemptEE_.begin(); it != exemptEE_.end();) {
-            const auto& e = edges_[E[static_cast<uint32_t>(*it >> 32)]], &f = edges_[E[static_cast<uint32_t>(*it & 0xffffffffu)]];
+            const auto& e = edges_[static_cast<uint32_t>(*it >> 32)], &f = edges_[static_cast<uint32_t>(*it & 0xffffffffu)];
             float s, t;
             clothcollision::closestSegments(P[e[0]], P[e[1]], P[f[0]], P[f[1]], s, t);
             const float d = glm::length((P[e[0]] + (P[e[1]] - P[e[0]]) * s) - (P[f[0]] + (P[f[1]] - P[f[0]]) * t));
@@ -578,7 +634,7 @@ private:
     void selfPass(uint8_t l, std::vector<Vec3>& P, std::vector<Vec3>& P0, const std::vector<float>& w, ClothCollisionStats& st) {
         if (l >= layerTris_.size()) return;
         const float th = recording_ ? cfg_.selfThickness * (1.0f + cfg_.detectMargin) : cfg_.selfThickness;
-        if (!detecting_ && (!exemptVT_.empty() || !exemptEE_.empty())) releaseSeparated(l, P);
+        if (!detecting_ && (!exemptVT_.empty() || !exemptEE_.empty())) releaseSeparated(P);
         const float cell = 0.03f;
         // Vertex-triangle: triangles over their swept boxes + thickness; each vertex queries its swept box. A pair is
         // tested when the boxes overlap, so a vertex that crossed a triangle within the substep is found.
@@ -598,6 +654,7 @@ private:
             for (uint32_t t : cand_) {
                 const Tri& tr = tris_[t];
                 if (tr[0] == i || tr[1] == i || tr[2] == i) continue;
+                if (!weld_.empty() && (weld_[tr[0]] == weld_[i] || weld_[tr[1]] == weld_[i] || weld_[tr[2]] == weld_[i])) continue;
                 if (w[i] <= 0.0f && w[tr[0]] <= 0.0f && w[tr[1]] <= 0.0f && w[tr[2]] <= 0.0f) continue;
                 const clothcollision::TriPoint cp = clothcollision::closestOnTriangle(P[i], P[tr[0]], P[tr[1]], P[tr[2]]);
                 if (cp.region != 0) continue;   // edge / vertex contacts are handled by edge-edge
@@ -655,6 +712,7 @@ private:
             for (uint32_t m : cand_) {
                 const auto& f = edges_[E[m]];
                 if (e[0] == f[0] || e[0] == f[1] || e[1] == f[0] || e[1] == f[1]) continue;
+                if (!weld_.empty() && (weld_[e[0]] == weld_[f[0]] || weld_[e[0]] == weld_[f[1]] || weld_[e[1]] == weld_[f[0]] || weld_[e[1]] == weld_[f[1]])) continue;
                 if (w[e[0]] <= 0.0f && w[e[1]] <= 0.0f && w[f[0]] <= 0.0f && w[f[1]] <= 0.0f) continue;
                 // Edge-pair normal n = e x f (now and at the start of the substep, same orientation). Near-parallel
                 // pairs (< ~10 degrees) are left to vertex-triangle: their closest points are ill-defined.
@@ -690,7 +748,7 @@ private:
                 const float d = glm::dot(pa - pb, dir);
                 if (d >= th) continue;
                 if (restExcludedEdges(e[0], e[1], f[0], f[1])) continue;
-                const uint64_t key = (static_cast<uint64_t>(k) << 32) | m;
+                const uint64_t key = (static_cast<uint64_t>(E[k]) << 32) | E[m];   // edge numbers of the mesh: the set is shared by all layers
                 if (detecting_) { exemptEE_.insert(key); continue; }
                 if (!exemptEE_.empty() && exemptEE_.count(key)) continue;
                 if (recording_) { contacts_.push_back({{e[0], e[1], f[0], f[1]}, {1.0f - s, s, -(1.0f - t), -t}, dir, cfg_.selfThickness, 0.0f, cfg_.selfFriction, false}); ++st.edgeEdge; continue; }
@@ -709,6 +767,10 @@ private:
     std::vector<std::array<uint32_t, 2>> edges_;
     std::vector<uint64_t> boundaryEdge_;
     std::vector<uint8_t> boundaryVertex_, layerExempt_;
+    std::vector<uint32_t> weld_;
+    std::vector<std::vector<uint32_t>> weldGroups_;   // groups of two or more particles sewn together
+    std::vector<Vec3> beforeP_, beforeP0_;
+    std::map<std::pair<uint32_t, uint32_t>, std::vector<std::pair<Vec3, Vec3>>> across_;   // (panel, panel) -> rest positions of points sewn together
     std::unordered_set<uint64_t> exemptVT_, exemptEE_;
     bool detecting_ = false, recording_ = false;
     struct Contact { std::array<uint32_t, 4> id; std::array<float, 4> coef; Vec3 dir; float th; float lambda; float friction; bool oneWay; };

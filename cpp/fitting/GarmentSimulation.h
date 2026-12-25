@@ -24,6 +24,8 @@
 #include <unordered_map>
 #include <string>
 #include <map>
+#include <numeric>
+#include <set>
 #include <vector>
 
 namespace clo3d {
@@ -41,6 +43,15 @@ struct ClothSimSettings {
     bool analyticBending = true;    // closed-form bending gradient (same constraint as the solver default)
     bool floorCollision = true;     // ground plane y = floorY
     bool excludeSewnClusters = true; // treat every particle of a multi-panel seam junction as adjacent (self-collision)
+    // Seams that bend like cloth (phase 18, opt-in; 0 = off: sewn points only, so that a seam is a free hinge). A pressed
+    // seam is continuous cloth with its allowances behind it: each pair of triangles that meet at a seam gets the bending
+    // constraint of an inner edge, with this multiple of the fabrics' bending stiffness, once the seams are closed.
+    float seamBending = 0.0f;
+    std::vector<float> seamBendingBySeam;   // outfits: one entry per seam (SewingPair::seam); empty = seamBending for every seam
+    // Body friction as Coulomb friction with `friction` as the coefficient (phase 18, opt-in; false: `friction` is the
+    // fraction of slip removed per substep, whatever the contact pressure). DeformableBodyCollider::ProjectionCache::coulomb.
+    bool coulombFriction = false;
+    std::vector<uint8_t> particleCoulomb;   // outfits: per particle, as particleFriction; empty = coulombFriction for all
     int postCollisionSeamPasses = 0; // extra sewing re-solve + re-projection passes per substep (0 = off)
     // Per-particle values for multi-garment outfits (OutfitBuilder.h, phase 13). Both empty by default: the scalars
     // above apply to every particle and the arithmetic is exactly the single-garment path. When set (one entry per
@@ -144,6 +155,13 @@ struct FitSettings {
     // Bind band vertices exactly where they are: the offset from the closest body point is kept as a vector in the
     // surface's local frame (no binding move; the default binds at the closest point plus a normal offset).
     bool framedBandAttachment = false;
+    // Bind band vertices that are sewn to each other at one common point (each on its own nearest point otherwise, which
+    // can leave a gap at the top of a seam). Off by default.
+    bool bandSewnTogether = false;
+    // A closed band slides round the body until its tension is even: before it is bound its points are spread along the
+    // body's outline in proportion to the pattern, and a band longer than the body stands off evenly. Off: every point is
+    // bound where it happens to lie (a band then is tight in front while its spare length stands out at the sides).
+    bool bandEvenTension = false;
 };
 
 // Stretch statistics over distance constraints (max / 95th percentile / mean of positive strain) plus the largest
@@ -200,6 +218,7 @@ public:
         collisionStats_ = {};
         attachments_ = other.attachments_;
         seamInitialGap_ = other.seamInitialGap_;
+        seamHinges_ = other.seamHinges_;
         initialPenetrationsResolved_ = other.initialPenetrationsResolved_;
         clusterPairsAdded_ = other.clusterPairsAdded_;
         sewn_ = other.sewn_;
@@ -242,6 +261,15 @@ public:
         }
         initialPenetrationsResolved_ = resolveInitialPenetration(&garment.placedMesh.normals);
         for (const auto& pair : garment.sewing) solver_.addSewingConstraint(pair.a, pair.b);
+        for (const auto& e : garment.gathered) {   // drawn up along the stitch line: a shorter rest length there, the same cloth below it
+            const auto it = std::find_if(solver_.distanceConstraints.begin(), solver_.distanceConstraints.end(),
+                                         [&](const auto& c) { return (c.p1 == e.a && c.p2 == e.b) || (c.p1 == e.b && c.p2 == e.a); });
+            if (it == solver_.distanceConstraints.end() || !(e.length > 1e-5f)) continue;
+            const float ratio = e.length / it->restLength;
+            it->compliance *= ratio * ratio;
+            it->restLength = e.length;
+        }
+        if (settings.seamBending > 0.0f || !settings.seamBendingBySeam.empty()) addSeamBending(garment);
         if (settings.excludeSewnClusters) excludeSewnClustersFromSelfCollision(garment);
         clothFollow_.clear();
         for (const auto& a : garment.clothAttachments) {
@@ -267,6 +295,14 @@ public:
             std::vector<uint8_t> exempt(solver_.positions.size(), 0);
             for (const auto& c : garment.clothAttachments) exempt[c.particle] = 1;
             collision_.setLayerExempt(exempt);
+            if (settings.collision.weldSeams) {
+                std::vector<uint32_t> root(solver_.positions.size());
+                for (uint32_t i = 0; i < root.size(); ++i) root[i] = i;
+                auto find = [&](uint32_t x) { while (root[x] != x) x = root[x] = root[root[x]]; return x; };
+                for (const auto& p : garment.sewing) root[find(p.a)] = find(p.b);
+                for (uint32_t i = 0; i < root.size(); ++i) root[i] = find(i);
+                collision_.setWeld(std::move(root));
+            }
             collisionExemptAtSetup_ = collision_.exemptCurrentContacts(solver_.positions);
         }
         seamInitialGap_.clear();
@@ -303,6 +339,10 @@ public:
         return finishFit();
     }
 
+    // The same body in another object (moved or copied after the simulation was set up). Nothing else changes: everything here
+    // reaches the body through this pointer.
+    void rebindCollider(DeformableBodyCollider& collider) { collider_ = &collider; }
+
     // Incremental fitting for interactive use: beginFit(), then advanceFit(n) each frame until it returns false,
     // then finishFit() for the report.
     void beginFit(const FitSettings& fs) {
@@ -314,6 +354,8 @@ public:
         collider_->snapToCurrent();
         bandMaxOffset_ = fs.bandMaxOffset;
         framedBand_ = fs.framedBandAttachment;
+        bandSewnTogether_ = fs.bandSewnTogether;
+        bandEven_ = fs.bandEvenTension;
         if (fs.bindBandAtStart) { bindBand(fitBand_); fitBand_.clear(); }
         buildTethers();
         fitGravity_ = solver_.gravity;
@@ -353,6 +395,7 @@ public:
             if (!allFinite()) { r.finite = false; more = false; break; }
             // Seams closed, gravity still off: bind band edges (elastic waistbands) to the body where they lie, so
             // the garment cannot slide down when gravity is applied.
+            if (fitStep_ == std::max(fs.seamClosingSteps, 1)) enableSeamBending();
             if (fitStep_ == std::max(fs.seamClosingSteps, 1)) { bindBand(fitBand_); bandTargets_.clear(); fitBand_.clear(); }
             float speed = 0.0f;
             for (auto& v : solver_.velocities) speed = std::max(speed, glm::length(v));
@@ -375,6 +418,7 @@ public:
         fitting_ = false;
         solver_.gravity = fitGravity_;
         bandTargets_.clear();
+        enableSeamBending();
         bindBand(fitBand_);   // only if fitting stopped before the seams closed
         fitBand_.clear();
         for (auto& v : solver_.velocities) v = Vec3(0.0f);
@@ -510,6 +554,7 @@ private:
         clothFollow_.clear();
         collision_ = ClothTriangleCollision();
         seamInitialGap_.clear();
+        seamHinges_.clear();
         bandTargets_.clear();
         garment_ = SewnGarment();
         projectionCache_ = {};
@@ -636,6 +681,8 @@ private:
             }
             lap(profile.attachments);
             projectionCache_.only = nullptr;
+            projectionCache_.coulomb = settings_.coulombFriction;
+            projectionCache_.coulombPer = settings_.particleCoulomb.size() == solver_.positions.size() ? &settings_.particleCoulomb : nullptr;
             projectionCache_.friction = settings_.particleFriction.size() == solver_.positions.size() ? &settings_.particleFriction : nullptr;
             ProjectionStats ps = collider_->project(solver_.positions, solver_.invMass, settings_.thickness,
                                                     &solver_.prevPositions, settings_.friction, &projectionCache_, armSide_.mode != 0 ? &armSide_ : nullptr);
@@ -714,7 +761,27 @@ private:
                 }
                 for (const auto& k : clothFollow_) solver_.prevPositions[k.particle] = solver_.positions[k.particle];
             }
-            if (collision_.ready()) collisionStats_.add(collision_.solve(solver_.positions, solver_.prevPositions, solver_.invMass, h));
+            if (collision_.ready()) {
+                const bool again = settings_.collision.weldSeams;
+                if (again) { beforeContact_ = solver_.positions; beforeContactPrev_ = solver_.prevPositions; }
+                collisionStats_.add(collision_.solve(solver_.positions, solver_.prevPositions, solver_.invMass, h));
+                if (again) {   // a push away from a fold must not end inside the body; where it would, sewn points keep their place together
+                    contactReproject_.assign(solver_.positions.size(), 0);
+                    bool moved = false;
+                    for (size_t i = 0; i < beforeContact_.size(); ++i) if (solver_.positions[i] != beforeContact_[i]) { contactReproject_[i] = 1; moved = true; }
+                    if (moved) {
+                        pushed_ = solver_.positions;
+                        projectionCache_.only = &contactReproject_;
+                        collider_->project(solver_.positions, solver_.invMass, settings_.thickness, nullptr, 0.0f, &projectionCache_, armSide_.mode != 0 ? &armSide_ : nullptr);
+                        projectionCache_.only = nullptr;
+                        for (const auto& g : collision_.weldGroups()) {
+                            bool blocked = false;
+                            for (uint32_t i : g) blocked = blocked || solver_.positions[i] != pushed_[i];
+                            if (blocked) for (uint32_t i : g) { solver_.positions[i] = beforeContact_[i]; solver_.prevPositions[i] = beforeContactPrev_[i]; }
+                        }
+                    }
+                }
+            }
             else if (settings_.layerSplit > 0) layerCollide(h);
             if (settings_.floorCollision) {
                 for (size_t i = 0; i < solver_.positions.size(); ++i)
@@ -835,18 +902,225 @@ private:
         return added;
     }
 
+    // ClothSimSettings::seamBending. Consecutive sewn pairs (a0, b0), (a1, b1) of a seam are one stitch line: the triangle on
+    // each side of it, taken together, bend about it. Both sides' edges carry half of the stiffness.
+    void addSeamBending(const SewnGarment& g) {
+        const auto& I = g.flatMesh.indices;
+        const auto& V = g.flatMesh.vertices;
+        std::map<uint64_t, std::vector<size_t>> edgeTris;
+        for (size_t t = 0; t + 2 < I.size(); t += 3)
+            for (int k = 0; k < 3; ++k) edgeTris[XPBDClothSolver::pairKey(I[t + k], I[t + (k + 1) % 3])].push_back(t / 3);
+        auto outer = [&](uint32_t a, uint32_t b, uint32_t& opposite, size_t& tri) {   // the one triangle of a boundary edge
+            const auto it = edgeTris.find(XPBDClothSolver::pairKey(a, b));
+            if (it == edgeTris.end() || it->second.size() != 1) return false;
+            tri = it->second[0];
+            for (int k = 0; k < 3; ++k) if (I[3 * tri + k] != a && I[3 * tri + k] != b) opposite = I[3 * tri + k];
+            return true;
+        };
+        auto stiffness = [&](size_t tri) {
+            if (settings_.materials.empty() || g.triangleMaterial.size() != I.size() / 3) return settings_.bendingStiffness;
+            return settings_.materials[std::min<size_t>(g.triangleMaterial[tri], settings_.materials.size() - 1)].bendingStiffness;
+        };
+        for (size_t k = 0; k + 1 < g.sewing.size(); ++k) {
+            const SewingPair &p = g.sewing[k], &q = g.sewing[k + 1];
+            if (p.seam != q.seam) continue;
+            uint32_t oa = 0, ob = 0;
+            size_t ta = 0, tb = 0;
+            if (!outer(p.a, q.a, oa, ta) || !outer(p.b, q.b, ob, tb) || ta == tb) continue;
+            const float factor = p.seam < settings_.seamBendingBySeam.size() ? settings_.seamBendingBySeam[p.seam] : settings_.seamBending;
+            const float B = factor * 0.5f * (stiffness(ta) + stiffness(tb));
+            auto altitude = [&](uint32_t a, uint32_t b, uint32_t o) {
+                return glm::length(glm::cross(V[b] - V[a], V[o] - V[a])) / std::max(glm::length(V[b] - V[a]), 1e-9f);
+            };
+            const float width = altitude(p.a, q.a, oa) + altitude(p.b, q.b, ob);
+            for (const auto& [a, b] : {std::pair<uint32_t, uint32_t>{p.a, q.a}, std::pair<uint32_t, uint32_t>{p.b, q.b}}) {
+                const float length = glm::length(V[b] - V[a]);
+                if (!(B > 0.0f) || length < 1e-6f) continue;
+                seamHinges_.push_back({solver_.bendingConstraints.size(), width / (B * length)});   // half of B each
+                solver_.bendingConstraints.push_back({a, b, oa, ob, 0.0f, 1e12f, 0.0f});            // free until the seams are closed
+            }
+        }
+    }
+    void enableSeamBending() { for (const auto& h : seamHinges_) solver_.bendingConstraints[h.first].compliance = h.second; }
+
 public:
+    // Angle across every stitch line (radians, 0 = flat, pi = folded back on itself), each stitch counted once. Measured
+    // from the geometry, with or without seamBending.
+    std::vector<float> seamAngles() const {
+        std::vector<float> out;
+        const auto& I = garment_.flatMesh.indices;
+        std::map<uint64_t, uint32_t> opposite;
+        std::map<uint64_t, int> uses;
+        for (size_t t = 0; t + 2 < I.size(); t += 3)
+            for (int k = 0; k < 3; ++k) { const uint64_t e = XPBDClothSolver::pairKey(I[t + k], I[t + (k + 1) % 3]); opposite[e] = I[t + (k + 2) % 3]; ++uses[e]; }
+        const auto& X = solver_.positions;
+        for (size_t k = 0; k + 1 < garment_.sewing.size(); ++k) {
+            const SewingPair &p = garment_.sewing[k], &q = garment_.sewing[k + 1];
+            const uint64_t ea = XPBDClothSolver::pairKey(p.a, q.a), eb = XPBDClothSolver::pairKey(p.b, q.b);
+            if (p.seam != q.seam || !uses.count(ea) || !uses.count(eb) || uses[ea] != 1 || uses[eb] != 1) continue;
+            out.push_back(std::fabs(XPBDConstraintSolver::dihedralAngle(X[p.a], X[q.a], X[opposite[ea]], X[opposite[eb]])));
+        }
+        return out;
+    }
+    size_t seamHingeCount() const { return seamHinges_.size(); }
     size_t clusterSelfCollisionExclusions() const { return clusterPairsAdded_; }
 
 private:
+    static std::vector<Vec2> convexOutline(std::vector<Vec2> p) {   // counter-clockwise
+        std::sort(p.begin(), p.end(), [](const Vec2& a, const Vec2& b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+        auto left = [](const Vec2& o, const Vec2& a, const Vec2& b) { return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x) > 1e-12f; };
+        std::vector<Vec2> h;
+        for (int side = 0; side < 2; ++side) {
+            const size_t start = h.size();
+            for (const Vec2& q : p) { while (h.size() >= start + 2 && !left(h[h.size() - 2], h.back(), q)) h.pop_back(); h.push_back(q); }
+            h.pop_back();
+            std::reverse(p.begin(), p.end());
+        }
+        return h;
+    }
+    // FitSettings::bandEvenTension: spreads each closed band along the body's outline by pattern length.
+    void evenBand() {
+        std::vector<uint32_t> root(solver_.positions.size());
+        std::iota(root.begin(), root.end(), 0u);
+        auto find = [&](uint32_t v) { while (root[v] != v) v = root[v] = root[root[v]]; return v; };
+        std::vector<std::vector<uint32_t>> lines;
+        std::vector<uint8_t> in(root.size(), 0);
+        for (const auto& [key, name] : garment_.edgeNames) {
+            if (std::find(fitSettings_.bandEdges.begin(), fitSettings_.bandEdges.end(), name) == fitSettings_.bandEdges.end()) continue;
+            const auto it = garment_.edgeVertices.find(key);
+            if (it == garment_.edgeVertices.end() || it->second.size() < 2) continue;
+            lines.push_back(it->second);
+            for (uint32_t v : it->second) in[v] = 1;
+        }
+        for (const auto& s : solver_.sewingConstraints) if (in[s.p1] && in[s.p2]) root[find(s.p1)] = find(s.p2);
+        struct Link { uint32_t to; float length; };
+        std::map<uint32_t, std::vector<Link>> links;
+        for (const auto& l : lines)
+            for (size_t k = 1; k < l.size(); ++k) {
+                const uint32_t a = find(l[k - 1]), b = find(l[k]);
+                const float d = glm::length(garment_.flatMesh.vertices[l[k]] - garment_.flatMesh.vertices[l[k - 1]]);
+                if (a != b) { links[a].push_back({b, d}); links[b].push_back({a, d}); }
+            }
+        std::set<uint32_t> done;
+        std::vector<Vec3> moved(root.size());
+        for (const auto& [first, unused] : links) {
+            if (done.count(first)) continue;
+            std::vector<uint32_t> loop;       // points of the band in order, and the pattern length up to each
+            std::vector<float> at;
+            uint32_t v = first, from = UINT32_MAX;
+            float total = 0.0f;
+            bool closed = true;
+            do {
+                done.insert(v);
+                const auto& L = links[v];
+                if (L.size() != 2) { closed = false; break; }   // open or branching: left as it lies
+                loop.push_back(v);
+                at.push_back(total);
+                const Link next = L[0].to != from ? L[0] : L[1];
+                total += next.length;
+                from = v;
+                v = next.to;
+            } while (v != first && loop.size() <= root.size());
+            const size_t n = loop.size();
+            if (!closed || n < 8) continue;
+            std::vector<Vec3> x(n);
+            for (size_t k = 0; k < n; ++k) x[k] = solver_.positions[loop[k]];
+            // A taut band has a smooth height all round: kinks left by the sewing are averaged over 5 cm each way. What the
+            // band climbs is taken off the length it has left to go round.
+            std::vector<float> cut(n);
+            for (size_t k = 0; k < n; ++k) cut[k] = (k + 1 < n ? at[k + 1] : total) - at[k];
+            for (int pass = 0; pass < 3; ++pass) {
+                std::vector<float> y(n);
+                for (size_t k = 0; k < n; ++k) {
+                    float sum = x[k].y, weight = 1.0f, up = 0.0f, down = 0.0f;
+                    for (size_t j = 1; j < n / 2; ++j) {
+                        up += cut[(k + j - 1) % n];
+                        down += cut[(k + n - j) % n];
+                        if (up > 0.05f && down > 0.05f) break;
+                        if (up <= 0.05f) { sum += x[(k + j) % n].y; weight += 1.0f; }
+                        if (down <= 0.05f) { sum += x[(k + n - j) % n].y; weight += 1.0f; }
+                    }
+                    y[k] = sum / weight;
+                }
+                for (size_t k = 0; k < n; ++k) x[k].y = y[k];
+            }
+            total = 0.0f;
+            for (size_t k = 0; k < n; ++k) {
+                const float climb = x[(k + 1) % n].y - x[k].y;
+                at[k] = total;
+                total += std::sqrt(std::max(cut[k] * cut[k] - climb * climb, 0.25f * cut[k] * cut[k]));
+            }
+            for (int pass = 0; pass < 3; ++pass) {
+                // The body's outline as a taut band follows it: convex, bridging the hollows, at an even distance.
+                std::vector<Vec2> pts(n);
+                for (size_t k = 0; k < n; ++k) { const BodyContact c = collider_->closest(x[k]); pts[k] = c.found ? Vec2(c.point.x, c.point.z) : Vec2(x[k].x, x[k].z); }
+                std::vector<Vec2> hull = convexOutline(pts);
+                float around = 0.0f;
+                for (size_t k = 0; k < hull.size(); ++k) around += glm::length(hull[(k + 1) % hull.size()] - hull[k]);
+                if (hull.size() < 3 || around < 0.2f) break;
+                const float off = std::clamp((total - around) / 6.2831853f, settings_.thickness, bandMaxOffset_);
+                std::vector<Vec2> path;
+                for (size_t k = 0; k < hull.size(); ++k) {
+                    const Vec2 before = hull[k] - hull[(k + hull.size() - 1) % hull.size()], after = hull[(k + 1) % hull.size()] - hull[k];
+                    const float a0 = std::atan2(-before.x, before.y);   // outward normal of a counter-clockwise outline
+                    float turn = std::atan2(-after.x, after.y) - a0;
+                    while (turn < 0.0f) turn += 6.2831853f;
+                    const int parts = 1 + static_cast<int>(turn / 0.1f);
+                    for (int q = 0; q <= parts; ++q) { const float a = a0 + turn * static_cast<float>(q) / static_cast<float>(parts); path.push_back(hull[k] + off * Vec2(std::cos(a), std::sin(a))); }
+                }
+                const size_t m = path.size();
+                std::vector<float> s(m + 1, 0.0f);
+                for (size_t k = 0; k < m; ++k) s[k + 1] = s[k] + glm::length(path[(k + 1) % m] - path[k]);
+                const float length = s[m];
+                auto place = [&](const Vec2& p) {   // position along the path nearest to p
+                    float best = 1e30f, where = 0.0f;
+                    for (size_t k = 0; k < m; ++k) {
+                        const Vec2 e = path[(k + 1) % m] - path[k];
+                        const float ee = glm::dot(e, e), u = ee > 1e-16f ? std::clamp(glm::dot(p - path[k], e) / ee, 0.0f, 1.0f) : 0.0f;
+                        const Vec2 q = path[k] + e * u - p;
+                        if (glm::dot(q, q) < best) { best = glm::dot(q, q); where = s[k] + u * std::sqrt(ee); }
+                    }
+                    return where;
+                };
+                // The band keeps its place on average (the centre front stays in front); it may run either way round.
+                std::vector<float> lies(n);
+                for (size_t k = 0; k < n; ++k) lies[k] = place(Vec2(x[k].x, x[k].z));
+                float way = 0.0f, sx = 0.0f, sy = 0.0f;
+                for (size_t k = 0; k < n; ++k) way += std::remainder(lies[(k + 1) % n] - lies[k], length);
+                const float sign = way >= 0.0f ? 1.0f : -1.0f, toAngle = 6.2831853f / length;
+                for (size_t k = 0; k < n; ++k) { const float a = toAngle * (lies[k] - sign * length * at[k] / total); sx += std::cos(a); sy += std::sin(a); }
+                const float shift = std::atan2(sy, sx) / toAngle;
+                for (size_t k = 0; k < n; ++k) {
+                    float want = std::fmod(shift + sign * length * at[k] / total + 2.0f * length, length);
+                    const size_t j = std::min<size_t>(m - 1, static_cast<size_t>(std::upper_bound(s.begin(), s.end(), want) - s.begin()) - 1);
+                    const float u = s[j + 1] > s[j] ? (want - s[j]) / (s[j + 1] - s[j]) : 0.0f;
+                    const Vec2 p = path[j] + (path[(j + 1) % m] - path[j]) * u;
+                    x[k] = Vec3(p.x, x[k].y, p.y);
+                }
+            }
+            for (size_t k = 0; k < n; ++k) moved[loop[k]] = x[k];
+            for (const auto& l : lines) for (uint32_t i : l) if (solver_.invMass[i] > 0.0f && std::find(loop.begin(), loop.end(), find(i)) != loop.end()) solver_.positions[i] = moved[find(i)];
+        }
+    }
+
     void bindBand(const std::vector<uint32_t>& band) {
+        if (bandSewnTogether_ && !band.empty()) {   // sewn band vertices start from one point, so they are bound at one point
+            std::vector<uint8_t> in(solver_.positions.size(), 0);
+            for (uint32_t v : band) in[v] = 1;
+            for (int pass = 0; pass < 4; ++pass)
+                for (const auto& s : solver_.sewingConstraints)
+                    if (in[s.p1] && in[s.p2] && solver_.invMass[s.p1] > 0.0f && solver_.invMass[s.p2] > 0.0f)
+                        solver_.positions[s.p1] = solver_.positions[s.p2] = 0.5f * (solver_.positions[s.p1] + solver_.positions[s.p2]);
+        }
+        if (bandEven_ && !band.empty()) evenBand();
         for (uint32_t v : band) {
             if (solver_.invMass[v] <= 0.0f) continue;
             const BodyContact c = collider_->closest(solver_.positions[v]);
             if (!c.found) continue;
-            if (framedBand_) {
+            if (framedBand_ || bandEven_) {   // exactly where it lies: moved to its own nearest point again, the tension would be uneven again
                 Vec3 T, B, N;
                 collider_->surfaceFrame(c.triangle, c.barycentric, T, B, N);
+                if (bandEven_ && c.signedDistance < settings_.thickness) solver_.positions[v] = c.point + c.normal * settings_.thickness;   // never in the body
                 const Vec3 d = solver_.positions[v] - collider_->surfacePoint(c.triangle, c.barycentric);
                 solver_.invMass[v] = 0.0f;
                 solver_.velocities[v] = Vec3(0.0f);
@@ -1094,7 +1368,8 @@ private:
     int interpolatedSubstep_ = -1;                       // substep whose body pose the detection hook already set
     static constexpr float kTriContactMargin = 0.005f;   // predictive search margin (about a hand's motion per substep)
     BodyClothTriangleContactStats triContactFrame_;
-    std::vector<char> triReproject_;
+    std::vector<char> triReproject_, contactReproject_;
+    std::vector<Vec3> beforeContact_, beforeContactPrev_, pushed_;
     std::vector<char> followerMask_;   // kinematicFollowersInContacts: the follower particles
     std::vector<float> triFollowerStep_;   // per triContacts_ entry: maxStep in the follower pass
     std::vector<float> followerW_;     // invMass with followers at 1 (contact weights)
@@ -1102,7 +1377,10 @@ private:
     SewnGarment garment_;
     GarmentMesh renderMesh_;
     std::vector<Attachment> attachments_;
+    bool bandSewnTogether_ = false;
+    bool bandEven_ = false;
     std::vector<float> seamInitialGap_;
+    std::vector<std::pair<size_t, float>> seamHinges_;   // bending constraint index, compliance once the seams are closed
     std::vector<uint32_t> bandTargets_;
     float bandPull_ = 0.0f;
     float bandMaxOffset_ = 0.03f;

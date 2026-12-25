@@ -1,0 +1,16 @@
+file,garment,camera,state,frames,desktop_sha256,head
+boxer_shorts_front.png,boxer_shorts,front,fitted (Legs apart trouser fit),3,7c729a685e9f145e,b71701f+worktree
+boxer_shorts_back.png,boxer_shorts,back,fitted (Legs apart trouser fit),3,7c729a685e9f145e,b71701f+worktree
+briefs_front.png,briefs,front,fitted (Legs apart trouser fit),3,9097e076e6f3b0be,b71701f+worktree
+briefs_back.png,briefs,back,fitted (Legs apart trouser fit),3,9097e076e6f3b0be,b71701f+worktree
+briefs_left.png,briefs,left,fitted (Legs apart trouser fit),3,9097e076e6f3b0be,b71701f+worktree
+briefs_right.png,briefs,right,fitted (Legs apart trouser fit),3,9097e076e6f3b0be,b71701f+worktree
+briefs_back_gusset_closeup.png,briefs,back (frame 0.80 0.55),fitted (Legs apart trouser fit),3,9097e076e6f3b0be,b71701f+worktree
+boxer_briefs_front.jpg,boxer_briefs,front,fitted (Legs apart trouser fit; trouser-style construction with gusset),3,5dc4ac2919c4c971,b3732fc+worktree
+boxer_briefs_back.jpg,boxer_briefs,back,fitted (Legs apart trouser fit; trouser-style construction with gusset),3,5dc4ac2919c4c971,b3732fc+worktree
+boxer_briefs_left.jpg,boxer_briefs,left,fitted (Legs apart trouser fit; trouser-style construction with gusset),3,5dc4ac2919c4c971,b3732fc+worktree
+boxer_briefs_right.jpg,boxer_briefs,right,fitted (Legs apart trouser fit; trouser-style construction with gusset),3,5dc4ac2919c4c971,b3732fc+worktree
+boxer_briefs_tube_superseded_front.jpg,boxer_briefs (superseded straight leg tube),front,fitted (Legs apart trouser fit),3,earlier build,b3732fc+worktree
+boxer_briefs_tube_superseded_back.jpg,boxer_briefs (superseded straight leg tube),back,fitted (Legs apart trouser fit),3,earlier build,b3732fc+worktree
+boxer_briefs_tube_superseded_left.jpg,boxer_briefs (superseded straight leg tube),left,fitted (Legs apart trouser fit),3,earlier build,b3732fc+worktree
+boxer_briefs_tube_superseded_right.jpg,boxer_briefs (superseded straight leg tube),right,fitted (Legs apart trouser fit),3,earlier build,b3732fc+worktree

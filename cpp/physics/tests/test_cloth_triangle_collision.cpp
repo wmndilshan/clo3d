@@ -244,6 +244,39 @@ void deterministic() {
     }
 }
 
+// Two garments with self-contact: the edges that touch at the start stay exempt while they touch, whatever the other layer
+// holds. (Phase 18: the pairs were kept by their number within a layer, and the pass of the other layer read them with its
+// own numbers: wrong edges, or memory behind the last one.)
+void exemptPairsOfTwoLayers() {
+    for (int large = 0; large < 2; ++large) {   // which of the two layers is the larger one
+        Sheet sh;
+        const uint8_t grid = large == 0 ? 0 : 1, crossing = 1 - grid;
+        addGrid(sh, 12, 0.05f, 1.0f, Vec3(0.0f), grid, 1, 1.0f);
+        const size_t first = sh.P.size();
+        auto add = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 ra) {
+            const uint32_t base = static_cast<uint32_t>(sh.P.size());
+            for (const Vec3& p : {a, b, c}) { sh.P.push_back(p); sh.panel.push_back(0); sh.layer.push_back(crossing); sh.w.push_back(1.0f); }
+            sh.rest.insert(sh.rest.end(), {ra, ra + Vec3(0.4f, 0, 0), ra + Vec3(0.2f, 0.001f, 0)});
+            sh.I.insert(sh.I.end(), {base, base + 1, base + 2});
+        };
+        add(Vec3(-0.2f, 0.0f, 0.0f), Vec3(0.2f, 0.0f, 0.0f), Vec3(0.0f, 0.0f, 0.002f), Vec3(0, 0, 0));
+        add(Vec3(0.0f, 0.001f, -0.2f), Vec3(0.0f, 0.001f, 0.2f), Vec3(-0.002f, 0.001f, 0.0f), Vec3(5, 0, 0));
+        ClothCollisionConfig cfg;
+        cfg.selfLayers = {0, 1};
+        ClothTriangleCollision col = makeCollision(sh, cfg);
+        const size_t exempt = col.exemptCurrentContacts(sh.P);
+        const std::vector<Vec3> before = sh.P;
+        run(sh, &col, std::vector<Vec3>(sh.P.size(), Vec3(0.0f)), 5, 1.0f / 480.0f);
+        float moved = 0.0f;
+        for (size_t i = 0; i < before.size(); ++i) moved = std::max(moved, glm::length(sh.P[i] - before[i]));
+        std::printf("METRIC exempt_two_layers crossing_layer=%d exempt=%zu kept=%zu moved=%.6f\n", crossing, exempt, col.exemptPairs(), moved);
+        CLO3D_CHECK(exempt > 0 && col.exemptPairs() == exempt && moved == 0.0f);
+        for (size_t i = first + 3; i < sh.P.size(); ++i) sh.P[i].y += 0.02f;   // apart: collide normally from now on
+        run(sh, &col, std::vector<Vec3>(sh.P.size(), Vec3(0.0f)), 1, 1.0f / 480.0f);
+        CLO3D_CHECK(col.exemptPairs() == 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -255,6 +288,7 @@ int main() {
     edgeEdgeCrossing();
     exclusionNoFalseContacts();
     deterministic();
+    exemptPairsOfTwoLayers();
     std::printf("PASS: cloth triangle collision\n");
     return 0;
 }

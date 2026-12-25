@@ -4,6 +4,8 @@
 #include <unordered_map>
 #include <memory>
 #include <iostream>
+#include <utility>
+#include <vector>
 
 namespace clo3d {
 
@@ -43,6 +45,30 @@ public:
 
         glDeleteShader(vertShader);
         glDeleteShader(fragShader);
+        return success != 0;
+    }
+
+    // Any set of stages (tessellation, depth only). A failure leaves the program empty and is reported on stderr.
+    bool compileStages(const std::vector<std::pair<GLenum, std::string>>& stages) {
+        std::vector<GLuint> built;
+        for (const auto& [type, source] : stages) {
+            const GLuint s = compileShader(type, source);
+            if (s == 0) { for (GLuint b : built) glDeleteShader(b); return false; }
+            built.push_back(s);
+        }
+        m_programID = glCreateProgram();
+        for (GLuint s : built) glAttachShader(m_programID, s);
+        glLinkProgram(m_programID);
+        GLint success = 0;
+        glGetProgramiv(m_programID, GL_LINK_STATUS, &success);
+        if (!success) {
+            char infoLog[512];
+            glGetProgramInfoLog(m_programID, 512, nullptr, infoLog);
+            std::cerr << "[ShaderProgram] Linking Error:\n" << infoLog << std::endl;
+            glDeleteProgram(m_programID);
+            m_programID = 0;
+        }
+        for (GLuint s : built) glDeleteShader(s);
         return success != 0;
     }
 
@@ -126,6 +152,13 @@ public:
             return true;
         }
         return false;
+    }
+
+    bool registerStages(const std::string& name, const std::vector<std::pair<GLenum, std::string>>& stages) {
+        auto prog = std::make_shared<ShaderProgram>();
+        if (!prog->compileStages(stages)) return false;
+        m_shaders[name] = prog;
+        return true;
     }
 
     std::shared_ptr<ShaderProgram> getShader(const std::string& name) const {

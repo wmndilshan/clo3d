@@ -39,9 +39,10 @@ class AgentRequest(BaseModel):
     user_id: str
     workspace_id: str
     expected_revision: int
-    # DESTRUCTIVE-category tools are rejected unless the caller sets this,
-    # i.e. an explicit human approval flag on the request.
+    # DESTRUCTIVE-category tools (and approval-gated design/save tools) are
+    # rejected unless the caller sets this explicit human approval flag.
     approved: bool = False
+    scene_snapshot: Optional[Dict[str, Any]] = None
 
 class AgentResponse(BaseModel):
     request_id: str

@@ -3,6 +3,7 @@
 // Provides an interactive interface for configuring, inspecting, fitting, and persisting
 // wearable accessories (Spectacles, Wristwatch, Ring, Necklace, Baseball Cap, Bangle).
 #include "AccessoriesSession.h"
+#include "EditingContextsUi.h"
 #include "ViewportRenderer.h"
 #include "cpp/scene/Camera.h"
 #include <imgui.h>
@@ -11,9 +12,11 @@ namespace clo3d::ui {
 
 class AccessoriesPanel {
 public:
-    void render(AccessoriesSession& s, MotionController& motion, const GarmentMesh& body, Camera& camera, ViewportOptions& view) {
+    void render(AccessoriesSession& s, MotionController& motion, const GarmentMesh& body, Camera& camera, ViewportOptions& view,
+                EditingContexts& contexts, EditingContextsUi& contextsUi) {
         (void)motion; (void)body;
         ImGui::TextWrapped("%s", s.status().c_str());
+        contextsUi.contextBar(contexts, EditingContexts::Accessories, fileMessage_);
         ImGui::Separator();
 
         outfitInventory(s);
@@ -22,7 +25,7 @@ public:
         preview(s, camera, view);
         display(s);
         measurements(s);
-        files(s);
+        files(contexts);
     }
 
 private:
@@ -376,19 +379,19 @@ private:
         }
     }
 
-    void files(AccessoriesSession& s) {
+    void files(EditingContexts& contexts) {
         if (!ImGui::CollapsingHeader("Save / Load")) return;
         ImGui::InputText("Path", path_, sizeof(path_));
         if (ImGui::Button("Save Accessories")) {
-            s.saveDefinitions(path_, fileMessage_);
+            contexts.saveOwn(EditingContexts::Accessories, path_, fileMessage_);
         }
         ImGui::SameLine();
         if (ImGui::Button("Load Accessories")) {
-            s.loadDefinitions(path_, fileMessage_);
+            contexts.loadOwn(EditingContexts::Accessories, path_, fileMessage_);
         }
         ImGui::SameLine();
         if (ImGui::Button("Add to Outfit File")) {
-            s.embedInOutfit(path_, fileMessage_);
+            contexts.saveIntoOutfit(EditingContexts::Accessories, path_, fileMessage_);
         }
         if (!fileMessage_.empty()) {
             ImGui::TextWrapped("%s", fileMessage_.c_str());

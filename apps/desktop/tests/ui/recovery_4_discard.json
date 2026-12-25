@@ -1,0 +1,15 @@
+{
+  "name": "Two copies, one damaged: discard both (phase 15; run 4 of recovery_kill_restart.cmake)",
+  "steps": [
+    {"wait_frames": 3},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/recovery/offers/1/readable", "exists": true}, {"ptr": "/recovery/offers/2", "exists": false}]},
+    {"click": "Discard copy", "window": "Recovered work"},
+    {"wait_frames": 2},
+    {"click": "Remove from this list", "window": "Recovered work"},
+    {"wait_frames": 2},
+    {"expect": [{"ptr": "/recovery/offers", "eq": []}, {"ptr": "/doc/dirty", "eq": false}]},
+    {"close_window": true},
+    {"expect_exit": true}
+  ]
+}

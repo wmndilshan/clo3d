@@ -1,0 +1,63 @@
+{
+  "name": "Design a garment from the form, change it, inspect the fit, look at it in both renderings (phase 17)",
+  "steps": [
+    {"wait_frames": 5},
+    {"wait_idle": true},
+    {"log": "a skirt from the form: an ordinary pattern document, built and fitted"},
+    {"open": "Design a garment"},
+    {"click": "Garment"},
+    {"wait_frames": 2},
+    {"click": "skirt"},
+    {"wait_frames": 2},
+    {"click": "Create garment"},
+    {"wait_frames": 5},
+    {"wait_idle": true, "timeout_frames": 60000},
+    {"expect": [
+      {"ptr": "/doc/kind", "eq": "pattern"},
+      {"ptr": "/design/type", "eq": "skirt"},
+      {"ptr": "/build_error", "eq": ""},
+      {"ptr": "/lifecycle/installed_matches", "eq": true},
+      {"ptr": "/inspection/particles_inside", "eq": 0},
+      {"ptr": "/inspection/seam_gap_max_mm", "le": 2.0}
+    ]},
+    {"save": {"ptr": "/doc/fingerprint", "as": "fp"}},
+    {"save": {"ptr": "/doc/revision", "as": "rev"}},
+
+    {"log": "longer: the same command the assistant uses, one undoable revision"},
+    {"set_value": "Skirt length (m)", "value": 0.7},
+    {"click": "Update garment"},
+    {"wait_frames": 5},
+    {"wait_idle": true, "timeout_frames": 60000},
+    {"expect": [
+      {"ptr": "/design/length", "ge": 0.699},
+      {"ptr": "/doc/fingerprint", "ne_var": "fp"},
+      {"ptr": "/doc/can_undo", "eq": true},
+      {"ptr": "/lifecycle/installed_matches", "eq": true}
+    ]},
+    {"click": "Undo"},
+    {"wait_frames": 5},
+    {"wait_idle": true, "timeout_frames": 60000},
+    {"expect": [{"ptr": "/design/length", "le": 0.56}, {"ptr": "/doc/fingerprint", "eq_var": "fp"}]},
+
+    {"log": "construction from the form (phase 18): a waistband and a zip are further pieces and an opening in the pattern"},
+    {"click": "Waist finish"},
+    {"wait_frames": 2},
+    {"click": "band"},
+    {"wait_frames": 2},
+    {"click": "Opening"},
+    {"wait_frames": 2},
+    {"click": "zip_back"},
+    {"wait_frames": 2},
+    {"click": "Update garment"},
+    {"wait_frames": 5},
+    {"wait_idle": true, "timeout_frames": 60000},
+    {"expect": [
+      {"ptr": "/design/waist_finish", "eq": "band"},
+      {"ptr": "/design/closure", "eq": "zip_back"},
+      {"ptr": "/doc/fingerprint", "ne_var": "fp"},
+      {"ptr": "/build_error", "eq": ""},
+      {"ptr": "/inspection/particles_inside", "eq": 0},
+      {"ptr": "/inspection/seam_gap_max_mm", "le": 1.0}
+    ]}
+  ]
+}

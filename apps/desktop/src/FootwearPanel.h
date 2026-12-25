@@ -1,6 +1,7 @@
 #pragma once
 // Footwear tab of the Character & Garment Studio window. Only edits a working definition and calls FootwearSession: construction happens on the session's
 // worker, and appearance edits apply immediately without rebuilding. Product first, then the controls that product has.
+#include "EditingContextsUi.h"
 #include "FootwearSession.h"
 #include "cpp/scene/Camera.h"
 #include "ViewportRenderer.h"
@@ -10,13 +11,15 @@ namespace clo3d::ui {
 
 class FootwearPanel {
 public:
-    void render(FootwearSession& s, MotionController& motion, const GarmentMesh& body, Camera& camera, ViewportOptions& view) {
+    void render(FootwearSession& s, MotionController& motion, const GarmentMesh& body, Camera& camera, ViewportOptions& view,
+                EditingContexts& contexts, EditingContextsUi& contextsUi) {
         FootwearDefinition& d = s.definition();
         ImGui::TextWrapped("%s", s.status().c_str());
         if (s.busy()) {
             ImGui::ProgressBar(s.progress(), ImVec2(-1.0f, 0.0f), s.phase().c_str());
             if (ImGui::Button("Cancel")) s.cancelBuild();
         }
+        contextsUi.contextBar(contexts, EditingContexts::Footwear, fileMessage_);
         ImGui::Separator();
         selection(s, d);
         if (footwearIsHeeled(d.kind)) heel(s, d);
@@ -26,7 +29,7 @@ public:
         preview(s, camera, view);
         display(s);
         simulation(s, motion, body);
-        files(s);
+        files(contexts);
         measurements(s);
     }
 
@@ -226,14 +229,14 @@ private:
                     m.penetration.maxDepth * 1000.0f, m.strain.p95 * 100.0f);
     }
 
-    void files(FootwearSession& s) {
+    void files(EditingContexts& contexts) {
         if (!ImGui::CollapsingHeader("Save / load")) return;
         ImGui::InputText("File", path_, sizeof path_);
-        if (ImGui::Button("Save")) s.saveDefinition(path_, fileMessage_);
+        if (ImGui::Button("Save")) contexts.saveOwn(EditingContexts::Footwear, path_, fileMessage_);
         ImGui::SameLine();
-        if (ImGui::Button("Load")) s.loadDefinition(path_, fileMessage_);
+        if (ImGui::Button("Load")) contexts.loadOwn(EditingContexts::Footwear, path_, fileMessage_);
         ImGui::SameLine();
-        if (ImGui::Button("Add to outfit file")) s.embedInOutfit(path_, fileMessage_);
+        if (ImGui::Button("Add to outfit file")) contexts.saveIntoOutfit(EditingContexts::Footwear, path_, fileMessage_);
         ImGui::TextDisabled("The Outfit tab's Save and Load include footwear.");
         if (!fileMessage_.empty()) ImGui::TextWrapped("%s", fileMessage_.c_str());
     }

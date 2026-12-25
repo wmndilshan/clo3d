@@ -168,7 +168,7 @@ private:
         std::string bodyStr;
         std::wstring headers = L"Content-Type: application/json\r\n";
         headers += L"X-Request-Id: " + std::wstring(result.requestId.begin(), result.requestId.end()) + L"\r\n";
-        if (body) bodyStr = body->dump();
+        if (body) bodyStr = body->dump(-1, ' ', false, json::error_handler_t::replace);   // broken text must not throw
 
         BOOL sent = WinHttpSendRequest(hRequest,
             headers.c_str(), static_cast<DWORD>(headers.size()),
@@ -239,7 +239,7 @@ private:
         result.ok = (result.httpStatus >= 200 && result.httpStatus < 300);
         if (!result.ok && result.errorMessage.empty()) {
             result.errorMessage = "Backend returned HTTP " + std::to_string(result.httpStatus);
-            if (result.result.is_object() && result.result.contains("error_code")) {
+            if (result.result.is_object() && result.result.contains("error_code") && result.result["error_code"].is_string()) {
                 result.errorMessage += " (" + result.result.value("error_code", "") + ")";
             }
         }

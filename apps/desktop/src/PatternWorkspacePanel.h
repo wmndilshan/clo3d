@@ -10,9 +10,16 @@
 //   edge to select it. Sew tool: click one edge, then its partner (add_seam). Geometry edits mark the 3D garment stale;
 //   "Build & Fit" rebuilds it through doc::buildGarment -> SewnGarmentBuilder -> fit, exactly as the engine does.
 #include "SimulationSession.h"
+#include "GarmentWorkUi.h"
+#include "DesignForm.h"
 #include "cpp/rendering/FabricTextureCache.h"
 #include <imgui.h>
+#ifndef GLFW_INCLUDE_NONE
+#define GLFW_INCLUDE_NONE
+#endif
+#include <GLFW/glfw3.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 
@@ -49,6 +56,23 @@ private:
     bool texturePreview_ = true;
     FabricTextureCache previewTextures_;   // GL thread (the panel renders on it)
     int texturedPieces_ = 0;
+    std::array<float, 4> texturedRect_{};
+    // The Dear ImGui OpenGL backend binds its own sampler object (clamp to edge), which overrides the texture's
+    // GL_REPEAT: one repeat was drawn and its border smeared over the rest of the piece. Unbinding it for the textured
+    // triangles makes the texture's own wrap mode apply; endRepeatSampling restores the backend's sampler.
+    static void beginRepeatSampling(const ImDrawList*, const ImDrawCmd*) {
+#if defined(_WIN32)
+        using BindSamplerFn = void(__stdcall*)(unsigned int, unsigned int);
+#else
+        using BindSamplerFn = void (*)(unsigned int, unsigned int);
+#endif
+        static const auto bind = reinterpret_cast<BindSamplerFn>(glfwGetProcAddress("glBindSampler"));
+        if (bind) bind(0, 0);
+    }
+    static void endRepeatSampling(ImDrawList* dl) {
+        dl->AddCallback(ImGui::GetPlatformIO().DrawCallback_SetSamplerLinear ? ImGui::GetPlatformIO().DrawCallback_SetSamplerLinear
+                                                                            : ImDrawCallback_ResetRenderState, nullptr);
+    }
     std::vector<std::string> textureProblems_;
     char texRef_[260] = "";              // texture form of the selected fabric (phase 14)
     float texScale_ = 0.10f, texRot_ = 0.0f;
@@ -58,6 +82,8 @@ public:
     // For the UI-script harness (phase 14): what the 2D canvas showed in the last frame.
     bool texturePreviewEnabled() const { return texturePreview_; }
     int texturedPieces() const { return texturedPieces_; }
+    // Screen rectangle {x0, y0, x1, y1} of the last textured piece drawn (UI script pixel checks).
+    const std::array<float, 4>& texturedRect() const { return texturedRect_; }
     std::string textureProblems() const {
         std::string all;
         for (const auto& p : textureProblems_) all += (all.empty() ? "" : ", ") + p;
@@ -101,6 +127,38 @@ private:
 
     const pat::Piece* piece(const SimulationSession& s, uint64_t id) const { return pat::findPiece(s.garmentDocument().pattern, id); }
 
+    // A garment from a few choices and the avatar's measurements: the same compose_garment command the agent uses. Its result
+    // is an ordinary pattern to edit below.
+    DesignForm design_;
+    std::string designLoaded_;
+    void designForm(SimulationSession& s, std::string& status) {
+        const nlohmann::json& current = s.garmentDocument().pattern.design;
+        const bool designed = s.isCustomPattern() && current.is_object();
+        if (designed) {   // shows the open garment's design (after undo, an agent's change or another document too)
+            const std::string key = s.garmentDocument().documentId + current.dump();
+            if (key != designLoaded_) { designLoaded_ = key; design_.load(current); }
+        }
+        if (!ImGui::CollapsingHeader("Design a garment", designed ? ImGuiTreeNodeFlags_DefaultOpen : 0)) return;
+        design_.fields();
+        if (ImGui::Button("Create garment")) { std::string m; if (s.newDesignedDocument(design_.json(), "", m)) { fitPending_ = true; clearSel(); } status = m; }
+        if (designed) {
+            const bool edited = current.value("edited", false);
+            ImGui::SameLine();
+            if (ImGui::Button(edited ? "Redraft (drops hand edits)" : "Update garment")) {
+                nlohmann::json design = design_.json();
+                if (current.value("type", "") == design["type"]) {   // what the form does not show (e.g. neck depth from the agent) stays
+                    nlohmann::json merged = current;
+                    merged.erase("edited");
+                    merged.update(design);
+                    design = std::move(merged);
+                }
+                nlohmann::json cmd = {{"op", "compose_garment"}, {"design", design}};
+                if (edited) cmd["replace_edits"] = true;
+                if (run(s, cmd, status, true)) { fitPending_ = true; clearSel(); }
+            }
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     void tools(SimulationSession& s, std::string& status) {
         const doc::GarmentDocument& d = s.garmentDocument();
@@ -113,6 +171,7 @@ private:
         if (ImGui::Button("New A-line skirt pattern")) { std::string m; if (s.newPatternDocument("aline_skirt", "", m)) { fitPending_ = true; clearSel(); } status = m; }
         ImGui::SameLine();
         if (ImGui::Button("New blank")) { std::string m; if (s.newPatternDocument("blank", "", m)) { fitPending_ = true; clearSel(); } status = m; }
+        designForm(s, status);
         if (!s.isCustomPattern()) return;
 
         ImGui::Text("%s  rev %llu  %s", d.name.c_str(), static_cast<unsigned long long>(d.revision), s.documentDirty() ? "(unsaved)" : "");
@@ -124,6 +183,15 @@ private:
         const bool stale = s.patternBuildStale();
         if (ImGui::Button(stale ? "Build & Fit (3D out of date)" : "Build & Fit")) { std::string m; s.buildPatternNow(m); status = m; }
         if (stale) ImGui::PopStyleColor();
+        garmentWorkBar(s);
+        if (ImGui::CollapsingHeader("Fit check", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const std::string clicked = fitFindings(s);
+            if (!clicked.empty()) for (const auto& q : d.pattern.pieces) if (q.name == clicked) { selPiece_ = q.id; selEdge_ = selVertex_ = 0; }
+            bool contact = d.simulation.surfaceContact, self = d.simulation.selfCollision;
+            std::string m;
+            if (ImGui::Checkbox("Folds do not pass through each other", &self)) { s.applyDocumentParameter("selfCollision", self, m); status = m; }
+            if (ImGui::Checkbox("Full contact with the skin", &contact)) { s.applyDocumentParameter("surfaceContact", contact, m); status = m; }
+        }
 
         ImGui::Separator();
         ImGui::RadioButton("Select / move", reinterpret_cast<int*>(&tool_), 0);
@@ -208,9 +276,9 @@ private:
         }
 
         if (ImGui::CollapsingHeader("Fit pose")) {
-            static const char* poses[] = {"bind", "a_pose", "trouser_fit"};
-            int cur = d.pattern.fitPose == "a_pose" ? 1 : d.pattern.fitPose == "trouser_fit" ? 2 : 0;
-            if (ImGui::Combo("Pose", &cur, poses, 3)) run(s, {{"op", "set_fit_pose"}, {"pose", poses[cur]}}, status);
+            static const char* poses[] = {"bind", "a_pose", "trouser_fit", "a_pose+trouser_fit"};
+            int cur = d.pattern.fitPose == "a_pose" ? 1 : d.pattern.fitPose == "trouser_fit" ? 2 : d.pattern.fitPose == "a_pose+trouser_fit" ? 3 : 0;
+            if (ImGui::Combo("Pose", &cur, poses, 4)) run(s, {{"op", "set_fit_pose"}, {"pose", poses[cur]}}, status);
         }
 
         if (ImGui::CollapsingHeader("Fabric library", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -269,6 +337,14 @@ private:
                 run(s, {{"op", "create_fabric"}, {"name", std::string(fabName_)}, {"physicalPreset", presetIds()[fabPreset_]}, {"color", {fabColor_[0], fabColor_[1], fabColor_[2]}}}, status);
         }
 
+        if (ImGui::CollapsingHeader("Seams and friction")) {
+            std::string m;
+            bool pressed = d.simulation.pressedSeams, friction = d.simulation.contactFriction;
+            if (ImGui::Checkbox("Pressed seams", &pressed)) { s.applyDocumentParameter("pressedSeams", pressed, m); status = m; }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Seams resist folding like two layers of the cloth instead of turning like a hinge.");
+            if (ImGui::Checkbox("Contact friction", &friction)) { s.applyDocumentParameter("contactFriction", friction, m); status = m; }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cloth slides on the skin as far as its pressure lets it. The friction value of each cloth is an estimate.");
+        }
         if (ImGui::CollapsingHeader("Scene and render")) {
             for (int k = 0; k < 5; ++k) if (d.scene.camera == cameras()[k]) camera_ = k;
             ImGui::Combo("Camera", &camera_, cameras(), 5);
@@ -372,6 +448,10 @@ private:
                 const Vec2 qc = pat::bboxCenter(p);
                 auto uv = [&](const Vec2& q) { return ImVec2((ct * q.x - st * q.y) * inv, (st * q.x + ct * q.y) * inv); };
                 const ImU32 tint = IM_COL32(int(col.x * 255), int(col.y * 255), int(col.z * 255), p.id == selPiece_ ? 235 : 200);
+                texturedRect_ = {pts[0].x, pts[0].y, pts[0].x, pts[0].y};
+                for (const ImVec2& q : pts)
+                    texturedRect_ = {std::min(texturedRect_[0], q.x), std::min(texturedRect_[1], q.y), std::max(texturedRect_[2], q.x), std::max(texturedRect_[3], q.y)};
+                dl->AddCallback(beginRepeatSampling, nullptr);
                 dl->PushTextureID((ImTextureID)(intptr_t)tex->id);
                 dl->PrimReserve(static_cast<int>(3 * ol.size()), static_cast<int>(3 * ol.size()));
                 for (size_t k = 0; k < ol.size(); ++k) {
@@ -381,6 +461,7 @@ private:
                     dl->PrimVtx(pts[k1], uv(ol[k1]), tint);
                 }
                 dl->PopTextureID();
+                endRepeatSampling(dl);
                 ++texturedPieces_;
             } else {
                 for (size_t k = 0; k < pts.size(); ++k)

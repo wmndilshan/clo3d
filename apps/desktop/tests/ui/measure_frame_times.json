@@ -1,0 +1,22 @@
+{
+  "name": "Main-thread frame times: idle, background outfit build, final fit, unsaved work with recovery copies (phase 15; a measurement, not a test)",
+  "steps": [
+    {"wait_frames": 3},
+    {"wait_idle": true},
+    {"reveal": "New empty outfit", "by_clicking": "##>", "window": "Character & Garment Studio", "max": 12},
+    {"wait_frames": 60},
+    {"frames_begin": "idle, nothing unsaved"}, {"wait_frames": 300}, {"frames_end": "idle, nothing unsaved"},
+    {"frames_begin": "press New: skirt + tee until the build runs"},
+    {"click": "New: skirt + tee", "window": "Character & Garment Studio"},
+    {"frames_end": "press New: skirt + tee until the build runs"},
+    {"frames_begin": "background build"},
+    {"wait_until": [{"ptr": "/fit_job/state", "eq": "running"}], "timeout_frames": 72000},
+    {"frames_end": "background build"},
+    {"frames_begin": "final fit"},
+    {"wait_idle": true},
+    {"frames_end": "final fit"},
+    {"wait_frames": 60},
+    {"frames_begin": "idle, unsaved work"}, {"wait_frames": 300}, {"frames_end": "idle, unsaved work"},
+    {"expect": [{"ptr": "/doc/dirty", "eq": true}]}
+  ]
+}

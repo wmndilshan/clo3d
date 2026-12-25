@@ -38,6 +38,7 @@ compile_commands.json
 # artifact store (regenerated on every run; quarantined during the
 # 2026-11-06 cleanup)
 /artifacts/
+/designs/
 /export_package/
 /test_export/
 /tech_packs/

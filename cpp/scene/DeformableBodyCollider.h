@@ -767,6 +767,12 @@ public:
     // set, particle i uses (*friction)[i] instead of project()'s scalar
     // `friction`. nullptr (the default): the scalar, unchanged arithmetic.
     const std::vector<float> *friction = nullptr;
+    // Coulomb friction (phase 18, opt-in; false: the slip damping above). The
+    // friction value is then a coefficient mu: a particle loses at most
+    // mu x (its normal correction) of tangential slip, so cloth that is only
+    // lightly in contact can slide and cloth pressed on the body sticks.
+    bool coulomb = false;
+    const std::vector<uint8_t> *coulombPer = nullptr; // or per particle
   };
 
   // Optional arm-side rule for cloth that hangs between the arms and the torso
@@ -932,9 +938,19 @@ public:
             c.barycentric.z * queryPrev_[indices_[3 * c.triangle + 2]];
         Vec3 relative = (p - (*prevPositions)[i]) - (bodyNow - bodyBefore);
         relative -= c.normal * glm::dot(relative, c.normal);
+        if (cache && (cache->coulomb ||
+                      (cache->coulombPer && i < cache->coulombPer->size() &&
+                       (*cache->coulombPer)[i]))) {
+          const float slip = glm::length(relative);
+          const float held = std::min(slip, fr * magnitude);
+          if (slip > 1e-12f)
+            p -= relative * (held / slip);
+          s.sumFriction += held;
+        } else {
         p -= relative * std::clamp(fr, 0.0f, 1.0f);
         s.sumFriction +=
             glm::length(relative) * std::clamp(fr, 0.0f, 1.0f);
+        }
       }
       // Exterior hull, contact at a crease: the offset along one face's normal
       // can end inside the other part. The free space at a concave crease is

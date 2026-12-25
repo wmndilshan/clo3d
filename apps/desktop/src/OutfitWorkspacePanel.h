@@ -23,6 +23,8 @@
 // so no control is placed outside the window. The panel is operated by the scripted UI test
 // apps/desktop/tests/ui/outfit_builder_tee_jeans.json through real Dear ImGui input events.
 #include "SimulationSession.h"
+#include "DesignForm.h"
+#include "GarmentWorkUi.h"
 #include "cpp/rendering/TextureImage.h"
 #include "cpp/ui_test/ImGuiTestHooks.h"
 #include <imgui.h>
@@ -97,20 +99,16 @@ public:
         if (stale) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.45f, 0.1f, 1.0f));
         if (ImGui::Button(stale ? "Build & Fit (3D out of date)" : "Build & Fit")) { std::string m; say(s.buildPatternNow(m), m); status = m; }
         if (stale) ImGui::PopStyleColor();
-        const DocumentOutfitJob& job = s.documentOutfitJob();
-        if (job.busy()) {
-            char label[160];
-            std::snprintf(label, sizeof label, "%s (%.0f s)", job.phase().c_str(), job.seconds());
-            ImGui::ProgressBar(job.progress(), ImVec2(-1, 0), label);
-            if (ImGui::Button("Cancel build")) s.cancelDocumentOutfitBuild();
-        } else if (s.fitting()) {
-            ImGui::ProgressBar(s.fitProgress(), ImVec2(-1, 0), "final fit");
-        }
+        garmentWorkBar(s);
 
         garmentList(s, d, status);
         libraryAdd(s, status);
         selectedGarment(s, d, status);
         fabrics(s, d, status);
+        if (ImGui::CollapsingHeader("Fit check")) {
+            const std::string clicked = fitFindings(s);   // "instance: piece"
+            if (!clicked.empty()) sel_ = clicked.substr(0, clicked.find(':'));
+        }
         results(s);
         renderSection(s);
         fileSection(s, status);
@@ -124,6 +122,7 @@ private:
     std::string viewDoc_;
     nlohmann::json library_;
     int libIndex_ = 0;
+    DesignForm design_;
     int templateIndex_ = 1;
     char rename_[96] = "";
     std::string renameFor_;
@@ -176,7 +175,10 @@ private:
                               st.rfind("UNSAVED_CHANGES", 0) == 0;
             const bool good = st.rfind("Outfit assembled", 0) == 0 || st.rfind("Fitted in", 0) == 0 || st.rfind("Building outfit", 0) == 0 ||
                               st.rfind("Discarded unsaved changes", 0) == 0 || st.rfind("Saved document", 0) == 0;
-            if (!st.empty() && (bad || warn || good)) say(bad ? Feedback::Error : warn ? Feedback::Warning : Feedback::Ok, st);
+            // A superseded build that was stopped needs no answer: its late message must not hide the outcome of the
+            // user's last action.
+            const bool stopped = st.rfind("Discarded a background", 0) == 0 && st.find("(stopped)") != std::string::npos;
+            if (!stopped && (bad || warn || good)) say(bad ? Feedback::Error : warn ? Feedback::Warning : Feedback::Ok, st);
         }
         // An open "Unsaved changes" question stays visible here until it is answered (async build messages cannot
         // hide it).
@@ -185,12 +187,15 @@ private:
                                s.pendingReplacementStale() ? " (the document changed since: the question will be refused)" : "");
         if (!s.outfitPlanError().empty() && s.isOutfit())
             ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "Cannot build this outfit: %s", s.outfitPlanError().c_str());
-        if (feedback_.empty()) return;
+        const float top = ImGui::GetCursorPosY(), room = 3.0f * ImGui::GetTextLineHeightWithSpacing();
         const ImVec4 c = feedbackKind_ == Feedback::Ok ? ImVec4(0.55f, 0.9f, 0.55f, 1.0f)
                        : feedbackKind_ == Feedback::Warning ? ImVec4(1.0f, 0.75f, 0.3f, 1.0f) : ImVec4(1.0f, 0.45f, 0.35f, 1.0f);
         ImGui::PushStyleColor(ImGuiCol_Text, c);
-        ImGui::TextWrapped("%s", feedback_.c_str());
+        if (!feedback_.empty()) ImGui::TextWrapped("%s", feedback_.c_str());
         ImGui::PopStyleColor();
+        // Room for three lines, used or not: a message that arrives later must not move the rows under the pointer.
+        const float used = ImGui::GetCursorPosY() - top;
+        if (used < room) ImGui::Dummy(ImVec2(0.0f, room - used - ImGui::GetStyle().ItemSpacing.y));
     }
     std::string lastSessionStatus_;
 
@@ -282,12 +287,14 @@ private:
                            cur.value("fitPose", std::string()).c_str(),
                            cur.contains("defaultPhysicalPreset") ? ("; default preset " + cur["defaultPhysicalPreset"].get<std::string>() + " (ESTIMATED)").c_str() : "");
         if (style == "pattern") {
-            const char* t[] = {"blank", "aline_skirt"};
-            ImGui::Combo("Template", &templateIndex_, t, 2);
+            const char* t[] = {"blank", "aline_skirt", "from a design"};
+            ImGui::Combo("Template", &templateIndex_, t, 3);
+            if (templateIndex_ == 2) design_.fields();
         }
         if (ImGui::Button("Add garment")) {
             nlohmann::json cmd = {{"op", "add_garment"}, {"style", style}};
-            if (style == "pattern") cmd["template"] = templateIndex_ == 1 ? "aline_skirt" : "blank";
+            if (style == "pattern" && templateIndex_ == 2) cmd["design"] = design_.json();
+            else if (style == "pattern") cmd["template"] = templateIndex_ == 1 ? "aline_skirt" : "blank";
             if (run(s, cmd, status) && s.lastCreated().contains("instance")) sel_ = s.lastCreated()["instance"].get<std::string>();
         }
     }

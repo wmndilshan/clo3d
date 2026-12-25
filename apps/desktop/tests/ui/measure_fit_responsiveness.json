@@ -1,0 +1,30 @@
+{
+  "name": "Main-thread frame times while a garment is built and fitted, and the installation (phase 16; a measurement, not a test)",
+  "steps": [
+    {"wait_frames": 3},
+    {"frames_begin": "fit: set-in tee"}, {"wait_idle": true}, {"frames_end": "fit: set-in tee"},
+    {"wait_frames": 60},
+    {"frames_begin": "idle"}, {"wait_frames": 200}, {"frames_end": "idle"},
+    {"reveal": "Jeans, regular fit (5 panels, 13 seams, legs-apart fit)", "by_clicking": "##>", "window": "Character & Garment Studio", "max": 12},
+    {"wait_frames": 2},
+    {"frames_begin": "fit: jeans"},
+    {"click": "Jeans, regular fit (5 panels, 13 seams, legs-apart fit)", "window": "Character & Garment Studio"},
+    {"wait_idle": true}, {"frames_end": "fit: jeans"},
+    {"click": "##ob_avatar"}, {"wait_frames": 2}, {"click": "##ob_clip"}, {"wait_frames": 2}, {"click": "Walk", "window": "##Combo_00"}, {"click": "##ob_play"}, {"click": "##3d_sim"}, {"wait_frames": 60},
+    {"frames_begin": "jeans walking, simulated, no fit"}, {"wait_frames": 200}, {"frames_end": "jeans walking, simulated, no fit"},
+    {"click": "##3d_refit"},
+    {"wait_until": [{"ptr": "/fit_job/step", "ge": 5}]},
+    {"frames_begin": "jeans walking, simulated, during a fit"}, {"wait_frames": 200}, {"frames_end": "jeans walking, simulated, during a fit"},
+    {"wait_idle": true}, {"click": "##ob_play"}, {"click": "##3d_sim"}, {"wait_frames": 30},
+    {"reveal": "New: tee + jeans", "by_clicking": "##>", "window": "Character & Garment Studio", "max": 12},
+    {"wait_frames": 2},
+    {"frames_begin": "build: tee + jeans"},
+    {"click": "New: tee + jeans", "window": "Character & Garment Studio"},
+    {"wait_until": [{"ptr": "/fit_job/state", "eq": "running"}], "timeout_frames": 72000},
+    {"frames_end": "build: tee + jeans"},
+    {"frames_begin": "final fit: tee + jeans"}, {"wait_idle": true}, {"frames_end": "final fit: tee + jeans"},
+    {"click": "##3d_refit"},
+    {"wait_until": [{"ptr": "/fit_job/step", "ge": 20}]},
+    {"frames_begin": "cancel"}, {"click": "##3d_cancel_fit"}, {"wait_until": [{"ptr": "/fit_job/workers", "eq": 0}]}, {"frames_end": "cancel"}
+  ]
+}

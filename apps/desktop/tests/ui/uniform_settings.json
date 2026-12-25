@@ -1,0 +1,33 @@
+{
+  "name": "School uniform settings (phase 16): edit, undo, save, close asks, load builds the saved uniform",
+  "clean": ["ui_uniform.json"],
+  "steps": [
+    {"wait_frames": 3},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/worn/kind", "contains": "school uniform"}, {"ptr": "/settings/uniform/dirty", "eq": false}, {"ptr": "/worn/installs", "eq": 1}]},
+    {"reveal": "Overlap-aware body collision (outer hull)", "by_clicking": "##>", "window": "Character & Garment Studio", "max": 12},
+    {"wait_frames": 2},
+    {"save": {"ptr": "/settings/uniform/values", "as": "start"}},
+    {"set_value": "Sleeve length (underarm, m)", "value": 0.15, "window": "Character & Garment Studio", "scroll_near": "Overlap-aware body collision (outer hull)"},
+    {"expect": [{"ptr": "/settings/uniform/dirty", "eq": true}, {"ptr": "/worn/installs", "eq": 1}, {"ptr": "/busy", "eq": false}]},
+    {"click": "Undo setting", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/settings/uniform/dirty", "eq": false}, {"ptr": "/settings/uniform/values", "eq_var": "start"}]},
+    {"click": "Redo setting", "window": "Character & Garment Studio"},
+    {"set_text": "Uniform file", "text": "ui_uniform.json", "window": "Character & Garment Studio"},
+    {"click": "Save uniform", "window": "Character & Garment Studio"},
+    {"expect": [{"ptr": "/settings/uniform/dirty", "eq": false}, {"ptr": "/settings/uniform/path", "eq": "ui_uniform.json"}, {"file": "ui_uniform.json", "min_bytes": 300}]},
+    {"save": {"ptr": "/settings/uniform/values", "as": "saved"}},
+    {"set_value": "Sleeve length (underarm, m)", "value": 0.05, "window": "Character & Garment Studio"},
+    {"close_window": true},
+    {"wait_frames": 2},
+    {"expect": [{"ptr": "/settings/pending", "eq": true}]},
+    {"click": "Cancel", "window": "Unsaved settings"},
+    {"expect": [{"ptr": "/settings/pending", "eq": false}, {"ptr": "/settings/uniform/values", "ne_var": "saved"}]},
+    {"click": "Load uniform", "window": "Character & Garment Studio"},
+    {"wait_frames": 2},
+    {"click": "Discard changes", "window": "Unsaved settings"},
+    {"expect": [{"ptr": "/settings/uniform/values", "eq_var": "saved"}, {"ptr": "/settings/uniform/dirty", "eq": false}, {"ptr": "/busy", "eq": true}, {"ptr": "/worn/installs", "eq": 1}]},
+    {"wait_idle": true},
+    {"expect": [{"ptr": "/worn/installs", "eq": 2}, {"ptr": "/fit/finite", "eq": true}, {"ptr": "/worn/kind", "contains": "school uniform"}]}
+  ]
+}

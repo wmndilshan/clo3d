@@ -7,7 +7,7 @@ import os
 import json
 import asyncio
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Callable
 
 
 class EngineError(Exception):
@@ -164,6 +164,120 @@ class EngineClient:
                 f"Engine returned non-object JSON: {type(result)}"
             )
 
+        return result
+
+    async def run_streaming(
+        self,
+        name: str,
+        params: Optional[Dict[str, Any]] = None,
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+        is_cancelled: Optional[Callable[[], bool]] = None,
+        timeout_s: float = 3600.0,
+        poll_s: float = 0.25,
+        request_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Runs a long engine operation with streamed progress (engine request root "stream": true).
+
+        The engine writes one JSON object per line: {"event": "progress", ...} while it works and
+        {"event": "result", ...} last. Progress events are passed to `on_progress` as they arrive (real
+        work units reported by the engine, never estimated here). `is_cancelled` is polled every `poll_s`
+        seconds; when it returns True the engine process is killed and {"cancelled": True} is returned.
+
+        Raises EngineUnavailableError, EngineTimeoutError, EngineCrashError or EngineMalformedOutputError
+        exactly as execute_tool does; an operational rejection by the engine is returned as the result
+        dict with success False (not raised).
+        """
+        if not self.is_available():
+            raise EngineUnavailableError(
+                f"CLO3D C++ engine binary not found at '{self._bin_path or 'unresolved'}'"
+            )
+        payload = {
+            "name": name,
+            "version": "1.0",
+            "expectedRevision": 0,
+            "requestId": request_id or "",
+            "stream": True,
+            "params": params or {},
+        }
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self._bin_path,  # type: ignore
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=64 * 1024 * 1024,   # one event is one line; a line can carry a whole garment document (default: 64 KB)
+            )
+        except Exception as e:
+            raise EngineCrashError(f"C++ engine execution failed to start: {str(e)}")
+
+        async def _kill() -> None:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(payload).encode("utf-8"))
+        await proc.stdin.drain()
+        proc.stdin.close()
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        result: Optional[Dict[str, Any]] = None
+        pending_line: Optional["asyncio.Task[bytes]"] = None
+        try:
+            while True:
+                if is_cancelled and is_cancelled():
+                    await _kill()
+                    return {"cancelled": True, "success": False, "errorCode": "CANCELLED",
+                            "error": f"engine operation '{name}' cancelled; process terminated"}
+                if loop.time() > deadline:
+                    await _kill()
+                    raise EngineTimeoutError(f"C++ engine operation '{name}' timed out after {timeout_s}s")
+                if pending_line is None:
+                    pending_line = asyncio.ensure_future(proc.stdout.readline())
+                done, _ = await asyncio.wait({pending_line}, timeout=poll_s)
+                if not done:
+                    continue
+                raw = pending_line.result()
+                pending_line = None
+                if not raw:
+                    break  # end of output
+                text = raw.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                try:
+                    event = json.loads(text)
+                except json.JSONDecodeError as e:
+                    await _kill()
+                    raise EngineMalformedOutputError(
+                        f"Failed to parse C++ engine event: {str(e)}. Raw line: {text[:200]}"
+                    )
+                if not isinstance(event, dict):
+                    await _kill()
+                    raise EngineMalformedOutputError(f"Engine event is not an object: {type(event)}")
+                kind = event.get("event")
+                if kind == "progress":
+                    if on_progress:
+                        on_progress(event)
+                elif kind == "result":
+                    result = event
+                else:
+                    # Non-streamed (single object) answer, e.g. an early validation error.
+                    result = event
+        finally:
+            if pending_line is not None and not pending_line.done():
+                pending_line.cancel()
+        stderr_data = await proc.stderr.read() if proc.stderr else b""
+        await proc.wait()
+        if result is None:
+            raise EngineCrashError(
+                f"C++ engine exited with code {proc.returncode} without a result. "
+                f"Stderr: {stderr_data.decode('utf-8', errors='replace').strip()[:500]}"
+            )
+        result.pop("event", None)
         return result
 
 

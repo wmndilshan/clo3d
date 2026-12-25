@@ -1,5 +1,7 @@
 # Asynchronous Outfit Build (2026-11-06)
 
+> **Changed in phase 16 (2026-12-23), see [`ASYNC_FINAL_FIT.md`](ASYNC_FINAL_FIT.md).** The settle after the build now also runs on a worker. While an outfit is prepared, the avatar keeps the garment it wears; the unfitted blouse is no longer shown. `cancel()` no longer waits for the worker. The text below describes the first version.
+
 ## Problem
 Selecting or rebuilding a saree outfit ran `SareeOutfit::build` on the UI thread. That build fits the blouse alone, fits the petticoat alone and lays out the drape. It blocked the desktop for 10–20 s (legacy) or about 23 s (layered outfit). The settle that follows was already incremental (time-boxed to 30 ms per frame).
 

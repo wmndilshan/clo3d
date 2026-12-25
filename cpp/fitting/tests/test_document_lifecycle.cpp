@@ -184,6 +184,33 @@ int main() {
         std::printf("GUARD rules ok\n");
     }
 
+    // ---- 2b. what a save overwrites is kept, also when the revision number is already taken ----
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / "clo3d_test_keep_overwritten";
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        const std::string path = (dir / "a.clo3d.json").generic_string();
+        std::string kept, err, bytes, copy;
+        CLO3D_CHECK(lc::keepOverwrittenFile(path, kept, err) && kept.empty());   // no file: nothing to keep
+        std::vector<std::string> names;
+        for (const char* name : {"first", "second", "third"}) {   // same revision number, different content
+            GarmentDocument d = o;
+            d.name = name;
+            CLO3D_CHECK(saveToFile(path, d).valid && lc::readBytes(path, bytes));
+            CLO3D_CHECK(lc::keepOverwrittenFile(path, kept, err) && lc::readBytes(kept, copy) && copy == bytes);
+            const std::string again = kept;
+            CLO3D_CHECK(lc::keepOverwrittenFile(path, kept, err) && kept == again);   // already kept: no second copy
+            names.push_back(fs::path(kept).filename().string());
+        }
+        const std::string rev = "rev-" + std::to_string(o.revision);
+        CLO3D_CHECK((names == std::vector<std::string>{rev + ".json", "kept-" + rev + "-1.json", "kept-" + rev + "-2.json"}));
+        { std::ofstream f(path, std::ios::binary); f << "not a document"; }
+        CLO3D_CHECK(lc::keepOverwrittenFile(path, kept, err) && lc::readBytes(kept, copy) && copy == "not a document");
+        fs::remove_all(dir);
+        std::printf("KEEP overwritten files: 3 documents with one revision number and a foreign file all kept\n");
+    }
+
     // ---- 3. cost of the key ----
     {
         const int n = 200;

@@ -1,24 +1,45 @@
 #include "AppShell.h"
 #include "cpp/tools/ToolRegistry.h"
+#include <filesystem>
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 
 namespace clo3d {
 namespace ui {
 
+// A text field of a service answer; `fallback` when it is absent, null or not
+// text (json::value() throws for null).
+static std::string jsonText(const nlohmann::json &j, const char *key,
+                            const std::string &fallback) {
+  const auto it = j.is_object() ? j.find(key) : j.end();
+  return it != j.end() && it->is_string() ? it->get<std::string>() : fallback;
+}
+
 AppShell::AppShell() {
-  chatLog_.push_back(
-      "System: Professional Fashion CAD Workstation initialized.");
-  chatLog_.push_back(
-      "System: Command Palette ready (Press Ctrl+K to search all tools).");
+  chatLog_.push_back("Studio is ready. Press Ctrl+K to search every command.");
+  const char *user = std::getenv("USERNAME");
+  if (!user || !*user)
+    user = std::getenv("USER");
+  userName_ = user && *user ? user : "";
+  chat_.push_back(
+      {ChatMessage::Role::Assistant,
+       std::string("Hi") + (userName_.empty() ? "" : " " + userName_) +
+           "! I'm your design assistant. Tell me what you'd like to make or "
+           "change, like \"make the sleeves 3 cm longer\" or \"add jeans "
+           "under this tee\", and I'll plan it with you. Anything that changes "
+           "your design waits for your OK first.",
+       {},
+       {},
+       false});
 }
 
 void AppShell::initialize(AppState *appState, CommandHistory *cmdHistory,
                           GLFWwindow *window) {
   appState_ = appState;
   cmdHistory_ = cmdHistory;
-  Theme::applyDarkTheme();
+  studio::applyTheme();
   registerSystemCommands(window);
 }
 
@@ -36,13 +57,12 @@ void AppShell::registerSystemCommands(GLFWwindow *window) {
                            session_->undoDocument(msg);
                            applyFabricLook(*session_);
                            projectMessage_ = msg;
-                           chatLog_.push_back("System: Document Undo — " + msg);
+                           chatLog_.push_back("Undo: " + msg);
                            return;
                          }
                          if (cmdHistory_ && appState_) {
                            cmdHistory_->undo(*appState_);
-                           chatLog_.push_back(
-                               "System: Undo — reverted last transaction.");
+                           chatLog_.push_back("Undid the last change.");
                          }
                        }});
 
@@ -53,13 +73,12 @@ void AppShell::registerSystemCommands(GLFWwindow *window) {
                            session_->redoDocument(msg);
                            applyFabricLook(*session_);
                            projectMessage_ = msg;
-                           chatLog_.push_back("System: Document Redo — " + msg);
+                           chatLog_.push_back("Redo: " + msg);
                            return;
                          }
                          if (cmdHistory_ && appState_) {
                            cmdHistory_->redo(*appState_);
-                           chatLog_.push_back(
-                               "System: Redo — reapplied transaction.");
+                           chatLog_.push_back("Redid the last change.");
                          }
                        }});
 
@@ -115,163 +134,6 @@ void AppShell::registerSystemCommands(GLFWwindow *window) {
        [this]() { activeWorkspace_ = WorkspaceType::ENGINEERING; }});
 }
 
-void AppShell::renderFrame(GLFWwindow *window, AppState &appState,
-                           CommandHistory &cmdHistory,
-                           SimulationSession &simulation, float lastSimStepMs) {
-  appState_ = &appState;
-  cmdHistory_ = &cmdHistory;
-  session_ = &simulation;
-  auto &cpuSolver = simulation.cpuSolver();
-  auto &gpuSolver = simulation.gpuSolver();
-  auto &clothMesh = simulation.clothMesh();
-  bool &isSimulating = simulation.isSimulating();
-  bool &useGPUBackend = simulation.useGPUBackend();
-
-  // Handle Keyboard Shortcuts
-  ImGuiIO &io = ImGui::GetIO();
-  if (!io.WantCaptureKeyboard) {
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K)) {
-      showCommandPalette_ = !showCommandPalette_;
-    }
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N)) {
-      showNewProjectModal_ = true;
-    }
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O)) {
-      showOpenProjectModal_ = true;
-    }
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S)) {
-      if (session_ && !session_->documentPath().empty()) {
-        session_->saveProjectDocument(session_->documentPath(),
-                                      projectMessage_);
-      } else {
-        showSaveAsModal_ = true;
-      }
-    }
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z)) {
-      CommandRegistry::instance().execute("edit_undo");
-    }
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y)) {
-      CommandRegistry::instance().execute("edit_redo");
-    }
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F11)) {
-      CommandRegistry::instance().execute("view_fullscreen");
-    }
-    if (ImGui::IsKeyPressed(ImGuiKey_Space)) {
-      isSimulating = !isSimulating;
-    }
-  }
-
-  // Main Master Window setup (No DockSpace!)
-  ImGuiViewport *mainViewport = ImGui::GetMainViewport();
-  ImGui::SetNextWindowPos(mainViewport->WorkPos);
-  ImGui::SetNextWindowSize(mainViewport->WorkSize);
-  ImGui::SetNextWindowViewport(mainViewport->ID);
-
-  ImGuiWindowFlags masterFlags =
-      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
-      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-      ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus |
-      ImGuiWindowFlags_MenuBar;
-
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-
-  ImGui::Begin("AppMasterWindow", nullptr, masterFlags);
-  ImGui::PopStyleVar(3);
-
-  // 1. Top Application Bar
-  renderTopAppBar(window);
-
-  // Calculate Application Region Dimensions
-  float totalW = mainViewport->WorkSize.x;
-  float totalH = mainViewport->WorkSize.y - ImGui::GetFrameHeight() -
-                 28.0f; // Subtract menu & status bar
-
-  float curSidebarW = sidebarCollapsed_ ? 40.0f : sidebarWidth_;
-  float curInspectorW = inspectorCollapsed_ ? 32.0f : inspectorWidth_;
-  float curBottomH = bottomPanelCollapsed_ ? 28.0f : bottomPanelHeight_;
-
-  float viewportW = totalW - curSidebarW - curInspectorW;
-  float mainContentH = totalH - curBottomH;
-
-  // 2. Left Tool Sidebar Region
-  ImGui::SetCursorPos(ImVec2(0.0f, ImGui::GetFrameHeight()));
-  ImGui::BeginChild("Region_Sidebar", ImVec2(curSidebarW, mainContentH), true,
-                    ImGuiWindowFlags_NoScrollbar);
-  renderToolSidebar();
-  ImGui::EndChild();
-
-  // Horizontal Resizable Splitter (Sidebar <-> Viewport)
-  ImGui::SetCursorPos(ImVec2(curSidebarW - 4.0f, ImGui::GetFrameHeight()));
-  ImGui::Button("##SplitterLeft", ImVec2(8.0f, mainContentH));
-  if (ImGui::IsItemActive() && !sidebarCollapsed_) {
-    sidebarWidth_ += ImGui::GetIO().MouseDelta.x;
-    sidebarWidth_ = std::clamp(sidebarWidth_, 180.0f, 450.0f);
-  }
-
-  // 3. Main Central Viewport Region
-  ImGui::SetCursorPos(ImVec2(curSidebarW, ImGui::GetFrameHeight()));
-  ImGui::BeginChild("Region_Viewport", ImVec2(viewportW, mainContentH), false);
-  renderMainViewport(cpuSolver, gpuSolver, clothMesh, useGPUBackend);
-  ImGui::EndChild();
-
-  // Horizontal Resizable Splitter (Viewport <-> Inspector)
-  ImGui::SetCursorPos(
-      ImVec2(curSidebarW + viewportW - 4.0f, ImGui::GetFrameHeight()));
-  ImGui::Button("##SplitterRight", ImVec2(8.0f, mainContentH));
-  if (ImGui::IsItemActive() && !inspectorCollapsed_) {
-    inspectorWidth_ -= ImGui::GetIO().MouseDelta.x;
-    inspectorWidth_ = std::clamp(inspectorWidth_, 220.0f, 500.0f);
-  }
-
-  // 4. Right Context Inspector Region
-  ImGui::SetCursorPos(ImVec2(curSidebarW + viewportW, ImGui::GetFrameHeight()));
-  ImGui::BeginChild("Region_Inspector", ImVec2(curInspectorW, mainContentH),
-                    true);
-  renderContextInspector(cpuSolver, gpuSolver, clothMesh, useGPUBackend,
-                         isSimulating);
-  ImGui::EndChild();
-
-  // Vertical Resizable Splitter (Content <-> Bottom Panel)
-  ImGui::SetCursorPos(
-      ImVec2(0.0f, ImGui::GetFrameHeight() + mainContentH - 4.0f));
-  ImGui::Button("##SplitterBottom", ImVec2(totalW, 8.0f));
-  if (ImGui::IsItemActive() && !bottomPanelCollapsed_) {
-    bottomPanelHeight_ -= ImGui::GetIO().MouseDelta.y;
-    bottomPanelHeight_ = std::clamp(bottomPanelHeight_, 120.0f, 450.0f);
-  }
-
-  // 5. Bottom Context Panel Region
-  ImGui::SetCursorPos(ImVec2(0.0f, ImGui::GetFrameHeight() + mainContentH));
-  ImGui::BeginChild("Region_BottomPanel", ImVec2(totalW, curBottomH), true);
-  renderBottomPanel(cpuSolver, gpuSolver, useGPUBackend, isSimulating,
-                    lastSimStepMs);
-  ImGui::EndChild();
-
-  // 6. Status Bar Region
-  ImGui::SetCursorPos(ImVec2(0.0f, ImGui::GetFrameHeight() + totalH));
-  ImGui::BeginChild("Region_StatusBar", ImVec2(totalW, 28.0f), false);
-  renderStatusBar(isSimulating, useGPUBackend, gpuSolver);
-  ImGui::EndChild();
-
-  ImGui::End();
-
-  // Command Palette Modal
-  if (showCommandPalette_) {
-    CommandRegistry::instance().renderCommandPalette(&showCommandPalette_);
-  }
-
-  // Developer Diagnostics Window (if toggled)
-  if (showDeveloperDiagnostics_) {
-    renderEngineeringDiagnostics(cpuSolver, gpuSolver, useGPUBackend,
-                                 lastSimStepMs);
-  }
-
-  renderCharacterStudio(simulation);
-  renderProjectModals();
-}
-
 void AppShell::handleViewportCameraInput() {
   const ImVec2 avail = ImGui::GetContentRegionAvail();
   if (avail.x < 8.0f || avail.y < 8.0f)
@@ -295,25 +157,27 @@ void AppShell::handleViewportCameraInput() {
 }
 
 void AppShell::renderCharacterStudio(SimulationSession &session) {
-  // First use: dock-like placement over the right inspector column so the 3D
-  // viewport stays unobstructed.
+  // Docked in the right column under the Object Browser (CLO's Property Editor
+  // position), so it never covers the 3D or 2D windows.
   const ImGuiViewport *vp = ImGui::GetMainViewport();
-  const ImGuiCond cond = (showOutfitTab_ || showAccessoriesTab_)
-                             ? ImGuiCond_Always
-                             : ImGuiCond_FirstUseEver;
+  const bool automation =
+      showOutfitTab_ || showAccessoriesTab_ || showFootwearTab_;
+  const float top = ImGui::GetFrameHeight() + objectBrowserHeight_;
+  const float statusH = ImGui::GetFrameHeight() + 6.0f;
   ImGui::SetNextWindowPos(
-      ImVec2(vp->WorkPos.x + vp->WorkSize.x - inspectorWidth_ + 4.0f,
-             vp->WorkPos.y + 60.0f),
-      cond);
+      ImVec2(vp->WorkPos.x + vp->WorkSize.x - rightWidth_, vp->WorkPos.y + top),
+      ImGuiCond_Always);
   ImGui::SetNextWindowSize(
-      ImVec2(inspectorWidth_ - 8.0f,
-             (showOutfitTab_ || showAccessoriesTab_) ? 700.0f : 560.0f),
-      cond);
-  if (showOutfitTab_ || showAccessoriesTab_)
+      ImVec2(rightWidth_, std::max(120.0f, vp->WorkSize.y - top - statusH)),
+      ImGuiCond_Always);
+  if (automation)
     ImGui::SetNextWindowCollapsed(false, ImGuiCond_Always);
   else if (collapseStudioAtStart_)
     ImGui::SetNextWindowCollapsed(true, ImGuiCond_Always);
-  ImGui::Begin("Character & Garment Studio");
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+  ImGui::Begin("Character & Garment Studio", nullptr,
+               ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
+  ImGui::PopStyleVar();
   MotionController &motion = session.motion();
   const CharacterAsset &character = session.character();
   if (ImGui::BeginTabBar("StudioTabs")) {
@@ -366,13 +230,11 @@ void AppShell::renderCharacterStudio(SimulationSession &session) {
             motion.setClipIndex(static_cast<int>(i));
         ImGui::EndCombo();
       }
-      const bool fitting = session.fitting();
-      if (fitting)
+      if (!session.garmentInstalled() && session.garmentWorkPending())
         ImGui::TextColored(
             ImVec4(1.0f, 0.8f, 0.3f, 1.0f),
-            "Animation is paused while the garment is being fitted.");
-      if (ImGui::Button(motion.playing() ? "Pause" : "Play", ImVec2(80, 0)) &&
-          !fitting)
+            "The motion starts when the first garment has been fitted.");
+      if (ImGui::Button(motion.playing() ? "Pause" : "Play", ImVec2(80, 0)))
         motion.setPlaying(!motion.playing());
       ImGui::SameLine();
       if (ImGui::Button("Stop", ImVec2(80, 0)))
@@ -435,9 +297,8 @@ void AppShell::renderCharacterStudio(SimulationSession &session) {
       ImGui::TextDisabled("(%zu buried triangles culled)",
                           session.culledBodyTriangles());
       ImGui::Separator();
-      if (session.fitting()) {
-        ImGui::ProgressBar(session.fitProgress(), ImVec2(-1, 0), "Fitting...");
-      } else {
+      garmentWorkBar(session);
+      {
         if (ImGui::Button("Re-fit garment (fitting pose)", ImVec2(-1, 0)))
           session.resetGarment();
         bool &simulating = session.isSimulating();
@@ -460,6 +321,18 @@ void AppShell::renderCharacterStudio(SimulationSession &session) {
         // any school); colours vary by school.
         SchoolUniformConfig &u = session.uniformConfig();
         SchoolUniformRenderStyle &us = session.uniformStyle();
+        contextsUi_.contextBar(*contexts_, EditingContexts::Uniform,
+                               uniformMessage_);
+        ImGui::InputText("Uniform file", uniformPath_, sizeof uniformPath_);
+        if (ImGui::Button("Save uniform"))
+          contexts_->saveOwn(EditingContexts::Uniform, uniformPath_,
+                             uniformMessage_);
+        ImGui::SameLine();
+        if (ImGui::Button("Load uniform"))
+          contexts_->loadOwn(EditingContexts::Uniform, uniformPath_,
+                             uniformMessage_);
+        if (!uniformMessage_.empty())
+          ImGui::TextWrapped("%s", uniformMessage_.c_str());
         ImGui::TextDisabled("Garment (applies on Re-build)");
         ImGui::SliderFloat("Sleeve length (underarm, m)", &u.sleeveLength,
                            0.04f, 0.25f, "%.3f");
@@ -514,8 +387,7 @@ void AppShell::renderCharacterStudio(SimulationSession &session) {
             ImGui::EndCombo();
           }
         }
-        if (ImGui::Button("Re-build uniform", ImVec2(-1, 0)) &&
-            !session.fitting()) {
+        if (ImGui::Button("Re-build uniform", ImVec2(-1, 0))) {
           session.selectGarment(GarmentKind::SchoolUniform, true);
           applyFabricLook(session);
         }
@@ -632,8 +504,7 @@ void AppShell::renderCharacterStudio(SimulationSession &session) {
         if (!projectMessage_.empty())
           ImGui::TextWrapped("%s", projectMessage_.c_str());
 
-        if (!session.fitting() &&
-            ImGui::TreeNode("Parametric Design Controls")) {
+        if (ImGui::TreeNode("Parametric Design Controls")) {
           const auto specs = clo3d::doc::listParameters(doc);
           for (const auto &sp : specs) {
             if (sp.readOnly) {
@@ -699,8 +570,8 @@ void AppShell::renderCharacterStudio(SimulationSession &session) {
       const ClothFrameMetrics &m = session.lastMeasuredFrame();
       if (session.isSimulating() &&
           ImGui::TreeNode("Live diagnostics (sampled every 15 frames)")) {
-        ImGui::Text("Garment: %s", garmentKindName(session.garmentKind()));
-        if (session.garmentKind() != GarmentKind::LegacyShell)
+        ImGui::Text("Garment: %s", garmentKindName(session.installedKind()));
+        if (session.installedKind() != GarmentKind::LegacyShell)
           ImGui::Text("Fabric: %s (%.2f kg/m^2)", session.fabric().name,
                       session.clothSettings().density);
         ImGui::Text("Status: %s",
@@ -726,8 +597,7 @@ void AppShell::renderCharacterStudio(SimulationSession &session) {
         const char *names[kFabricPresetCount];
         for (size_t i = 0; i < kFabricPresetCount; ++i)
           names[i] = presets[i].name;
-        if (!session.fitting() &&
-            ImGui::Combo("Fabric preset", &preset, names,
+        if (ImGui::Combo("Fabric preset", &preset, names,
                          static_cast<int>(kFabricPresetCount))) {
           session.setFabricPreset(static_cast<FabricPresetId>(
               preset)); // new simulation parameters: re-fit
@@ -767,20 +637,21 @@ void AppShell::renderCharacterStudio(SimulationSession &session) {
       outfitWorkspace_.render(session, projectMessage_);
       ImGui::EndTabItem();
     }
-    if (footwear_ &&
+    if (footwear_ && contexts_ &&
         ImGui::BeginTabItem("Footwear", nullptr,
                             showFootwearTab_ ? ImGuiTabItemFlags_SetSelected
                                              : 0)) {
       footwearPanel_.render(*footwear_, session.motion(), session.bodyMesh(),
-                            camera_, viewOptions_);
+                            camera_, viewOptions_, *contexts_, contextsUi_);
       ImGui::EndTabItem();
     }
-    if (accessories_ &&
+    if (accessories_ && contexts_ &&
         ImGui::BeginTabItem("Accessories", nullptr,
                             showAccessoriesTab_ ? ImGuiTabItemFlags_SetSelected
                                                 : 0)) {
       accessoriesPanel_.render(*accessories_, session.motion(),
-                               session.bodyMesh(), camera_, viewOptions_);
+                               session.bodyMesh(), camera_, viewOptions_,
+                               *contexts_, contextsUi_);
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("Rendering")) {
@@ -790,6 +661,9 @@ void AppShell::renderCharacterStudio(SimulationSession &session) {
                    IM_ARRAYSIZE(lights));
       ImGui::SliderFloat("Exposure", &viewOptions_.exposure, 0.3f, 2.5f,
                          "%.2f");
+      ImGui::Checkbox("Studio rendering (shadows, smooth cloth)", &viewOptions_.studio);
+      ImGui::Checkbox("Show cloth stretch", &viewOptions_.stretchView);
+      if (viewOptions_.stretchView) ImGui::TextDisabled("grey 0%%, yellow 7.5%%, red 15%% or more");
       ImGui::Checkbox("Wireframe overlay", &viewOptions_.wireframe);
       ImGui::Checkbox("Normal visualisation", &viewOptions_.normalView);
       ImGui::Checkbox("Floor", &viewOptions_.showFloor);
@@ -816,498 +690,12 @@ void AppShell::renderCharacterStudio(SimulationSession &session) {
   ImGui::End();
 }
 
-void AppShell::renderTopAppBar(GLFWwindow *window) {
-  if (ImGui::BeginMenuBar()) {
-    if (ImGui::BeginMenu("File")) {
-      if (ImGui::MenuItem("New Project...", "Ctrl+N")) {
-        showNewProjectModal_ = true;
-      }
-      if (ImGui::MenuItem("Open Project...", "Ctrl+O")) {
-        showOpenProjectModal_ = true;
-      }
-      if (ImGui::MenuItem("Save Project", "Ctrl+S", false,
-                          session_ && session_->hasActiveDocument())) {
-        if (session_ && !session_->documentPath().empty()) {
-          session_->saveProjectDocument(session_->documentPath(),
-                                        projectMessage_);
-        } else {
-          showSaveAsModal_ = true;
-        }
-      }
-      if (ImGui::MenuItem("Save Project As...", nullptr, false,
-                          session_ && session_->hasActiveDocument())) {
-        showSaveAsModal_ = true;
-      }
-      ImGui::Separator();
-      if (ImGui::MenuItem("Export CAD (DXF/SVG)...")) {
-      }
-      if (ImGui::MenuItem("Export Tech Pack (PDF)...")) {
-      }
-      ImGui::Separator();
-      if (ImGui::MenuItem("Exit", "Alt+F4")) {
-        glfwSetWindowShouldClose(window, true);
-      }
-      ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Edit")) {
-      if (ImGui::MenuItem("Undo", "Ctrl+Z")) {
-        CommandRegistry::instance().execute("edit_undo");
-      }
-      if (ImGui::MenuItem("Redo", "Ctrl+Y")) {
-        CommandRegistry::instance().execute("edit_redo");
-      }
-      ImGui::Separator();
-      if (ImGui::MenuItem("Select All", "Ctrl+A")) {
-      }
-      ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Workspace")) {
-      if (ImGui::MenuItem("3D Design Studio", nullptr,
-                          activeWorkspace_ == WorkspaceType::DESIGN))
-        activeWorkspace_ = WorkspaceType::DESIGN;
-      if (ImGui::MenuItem("2D Pattern CAD", nullptr,
-                          activeWorkspace_ == WorkspaceType::PATTERN))
-        activeWorkspace_ = WorkspaceType::PATTERN;
-      if (ImGui::MenuItem("Cloth Physics", nullptr,
-                          activeWorkspace_ == WorkspaceType::SIMULATION))
-        activeWorkspace_ = WorkspaceType::SIMULATION;
-      if (ImGui::MenuItem("Avatar Studio", nullptr,
-                          activeWorkspace_ == WorkspaceType::AVATAR))
-        activeWorkspace_ = WorkspaceType::AVATAR;
-      if (ImGui::MenuItem("Materials & Swatches", nullptr,
-                          activeWorkspace_ == WorkspaceType::MATERIAL))
-        activeWorkspace_ = WorkspaceType::MATERIAL;
-      if (ImGui::MenuItem("PBR Rendering", nullptr,
-                          activeWorkspace_ == WorkspaceType::RENDER))
-        activeWorkspace_ = WorkspaceType::RENDER;
-      if (ImGui::MenuItem("Production & BOM", nullptr,
-                          activeWorkspace_ == WorkspaceType::PRODUCTION))
-        activeWorkspace_ = WorkspaceType::PRODUCTION;
-      if (ImGui::MenuItem("AI Fashion Copilot", nullptr,
-                          activeWorkspace_ == WorkspaceType::AI_COPILOT))
-        activeWorkspace_ = WorkspaceType::AI_COPILOT;
-      if (ImGui::MenuItem("Fit & Try-on Review", nullptr,
-                          activeWorkspace_ == WorkspaceType::REVIEW))
-        activeWorkspace_ = WorkspaceType::REVIEW;
-      if (ImGui::MenuItem("Engineering Diagnostics", nullptr,
-                          activeWorkspace_ == WorkspaceType::ENGINEERING))
-        activeWorkspace_ = WorkspaceType::ENGINEERING;
-      ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Tools")) {
-      if (ImGui::MenuItem("Command Palette", "Ctrl+K")) {
-        showCommandPalette_ = true;
-      }
-      if (ImGui::MenuItem("Developer Diagnostics HUD", nullptr,
-                          &showDeveloperDiagnostics_)) {
-      }
-      ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Help")) {
-      if (ImGui::MenuItem("Documentation")) {
-      }
-      if (ImGui::MenuItem("Keyboard Shortcuts")) {
-      }
-      if (ImGui::MenuItem("About CLO3D Platform")) {
-      }
-      ImGui::EndMenu();
-    }
-
-    // Workspace Quick Switcher Tabs in Menu Bar
-    ImGui::SameLine(ImGui::GetWindowWidth() - 760.0f);
-    const char *wsNames[] = {
-        "Design", "Pattern",    "Simulation", "Avatar", "Material",
-        "Render", "Production", "AI Copilot", "Review", "Engineering"};
-    for (int i = 0; i <= (int)WorkspaceType::ENGINEERING; ++i) {
-      WorkspaceType ws = (WorkspaceType)i;
-      bool selected = (activeWorkspace_ == ws);
-      if (selected)
-        ImGui::PushStyleColor(ImGuiCol_Button,
-                              ImVec4(0.23f, 0.51f, 0.96f, 1.0f));
-      if (ImGui::Button(wsNames[i])) {
-        activeWorkspace_ = ws;
-      }
-      if (selected)
-        ImGui::PopStyleColor();
-      ImGui::SameLine();
-    }
-
-    ImGui::EndMenuBar();
-  }
-}
-
-void AppShell::renderToolSidebar() {
-  if (sidebarCollapsed_) {
-    if (ImGui::Button(">>", ImVec2(32, 32)))
-      sidebarCollapsed_ = false;
-    return;
-  }
-
-  ImGui::TextDisabled("TOOLS");
-  ImGui::SameLine(ImGui::GetWindowWidth() - 36.0f);
-  if (ImGui::Button("<<", ImVec2(24, 20)))
-    sidebarCollapsed_ = true;
-  ImGui::Separator();
-
-  if (activeWorkspace_ == WorkspaceType::PATTERN) {
-    ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "CAD Drafting Tools:");
-    ImGui::RadioButton("Select / Move (S)", &patternEditor_.currentToolMode, 0);
-    ImGui::RadioButton("+ Add Panel (P)", &patternEditor_.currentToolMode, 1);
-    ImGui::RadioButton("+ Add Dart (D)", &patternEditor_.currentToolMode, 2);
-    ImGui::RadioButton("+ Add Pleat (L)", &patternEditor_.currentToolMode, 3);
-    ImGui::RadioButton("+ Add Notch (N)", &patternEditor_.currentToolMode, 4);
-    ImGui::Separator();
-    ImGui::Checkbox("Show Grid", &patternEditor_.showGrid);
-    ImGui::Checkbox("Seam Allowance", &patternEditor_.showSeamAllowance);
-  } else if (activeWorkspace_ == WorkspaceType::SIMULATION) {
-    ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "Cloth Physics Tools:");
-    if (ImGui::Button("Pin Selected Vertices", ImVec2(-1, 28))) {
-    }
-    if (ImGui::Button("Unpin All Vertices", ImVec2(-1, 28))) {
-    }
-    if (ImGui::Button("Apply Gravity Pull", ImVec2(-1, 28))) {
-    }
-    if (ImGui::Button("Reset Initial Pose", ImVec2(-1, 28))) {
-    }
-  } else if (activeWorkspace_ == WorkspaceType::AI_COPILOT) {
-    ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "AI Vision Tools:");
-    if (ImGui::Button("Load Reference Image", ImVec2(-1, 28))) {
-    }
-    if (ImGui::Button("Run Segmentation", ImVec2(-1, 28))) {
-    }
-    if (ImGui::Button("Extract Keypoints", ImVec2(-1, 28))) {
-    }
-    if (ImGui::Button("Reconstruct Pattern", ImVec2(-1, 28))) {
-    }
-  } else {
-    ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "3D Scene Tools:");
-    if (ImGui::Button("Select Object", ImVec2(-1, 28))) {
-    }
-    if (ImGui::Button("Move / Translate", ImVec2(-1, 28))) {
-    }
-    if (ImGui::Button("Rotate Camera", ImVec2(-1, 28))) {
-    }
-    if (ImGui::Button("Scale Garment", ImVec2(-1, 28))) {
-    }
-    if (ImGui::Button("Measure Distance", ImVec2(-1, 28))) {
-    }
-  }
-
-  ImGui::Separator();
-  ImGui::TextDisabled("VIEWPORT MODE");
-  if (ImGui::RadioButton("Split 2D/3D", viewportState_.mode ==
-                                            ViewportState::Mode::SPLIT_2D_3D))
-    viewportState_.mode = ViewportState::Mode::SPLIT_2D_3D;
-  if (ImGui::RadioButton("3D OpenGL View",
-                         viewportState_.mode == ViewportState::Mode::VIEW_3D))
-    viewportState_.mode = ViewportState::Mode::VIEW_3D;
-  if (ImGui::RadioButton("2D Pattern View",
-                         viewportState_.mode == ViewportState::Mode::VIEW_2D))
-    viewportState_.mode = ViewportState::Mode::VIEW_2D;
-}
-
-void AppShell::renderMainViewport(XPBDClothSolver &cpuSolver,
-                                  GPUXPBDClothSolver &gpuSolver,
-                                  GarmentMesh &clothMesh, bool useGPUBackend) {
-  ImVec2 vSize = ImGui::GetContentRegionAvail();
-  sceneOverlayValid_ = false;
-
-  if (activeWorkspace_ == WorkspaceType::AI_COPILOT) {
-    renderAICopilot();
-    return;
-  }
-
-  // Viewport Top Context Bar
-  ImGui::BeginChild("ViewportHeader", ImVec2(vSize.x, 32.0f), false);
-  ImGui::Text("Active Viewport: %s",
-              viewportState_.mode == ViewportState::Mode::SPLIT_2D_3D
-                  ? "Split 2D Pattern / 3D Garment Studio"
-                  : (viewportState_.mode == ViewportState::Mode::VIEW_3D
-                         ? "3D PBR OpenGL View"
-                         : "2D Vector CAD Canvas"));
-  ImGui::SameLine(ImGui::GetWindowWidth() - 240.0f);
-  if (ImGui::Button(viewportState_.isFullscreen
-                        ? "Exit Fullscreen (Esc)"
-                        : "Focus Viewport (Ctrl+F11)")) {
-    CommandRegistry::instance().execute("view_fullscreen");
-  }
-  ImGui::EndChild();
-
-  float drawH = vSize.y - 36.0f;
-
-  if (viewportState_.mode == ViewportState::Mode::VIEW_2D) {
-    // Editable pattern documents use the command-driven pattern workspace; other documents keep the CAD view.
-    if (session_ && (session_->isCustomPattern() || activeWorkspace_ == WorkspaceType::PATTERN)) {
-      ImGui::BeginChild("PatternWorkspace2D", ImVec2(vSize.x, drawH), false);
-      patternWorkspace_.render(*session_, projectMessage_);
-      ImGui::EndChild();
-      if (patternWorkspace_.sceneApplyRequested) { patternWorkspace_.sceneApplyRequested = false; applySceneSettings(*session_, true); }
-    } else
-      patternEditor_.render(appState_->activeGarment);
-  } else if (viewportState_.mode == ViewportState::Mode::VIEW_3D) {
-    ImGui::BeginChild("OpenGL3DCanvas", ImVec2(vSize.x, drawH), true);
-    sceneOverlayOrigin_ = ImGui::GetWindowPos();
-    sceneOverlaySize_ = ImGui::GetWindowSize();
-    sceneOverlayValid_ = true;
-    ImGui::Text("Scene Revision: %llu | Active Garment: %s",
-                appState_->sceneRevision,
-                appState_->activeGarment.name.empty()
-                    ? "T-Shirt Standard"
-                    : appState_->activeGarment.name.c_str());
-
-    {
-      RenderFrame rFrame;
-      rFrame.viewportWidth = (uint32_t)vSize.x;
-      rFrame.viewportHeight = (uint32_t)drawH;
-    }
-    handleViewportCameraInput();
-    ImGui::EndChild();
-  } else { // SPLIT_2D_3D
-    float halfW = (vSize.x - 8.0f) * 0.5f;
-
-    // Left 2D Pattern Canvas
-    ImGui::BeginChild("Split2D", ImVec2(halfW, drawH), true);
-    if (session_ && (session_->isCustomPattern() || activeWorkspace_ == WorkspaceType::PATTERN))
-      patternWorkspace_.render(*session_, projectMessage_);
-    else
-      patternEditor_.render(appState_->activeGarment);
-    ImGui::EndChild();
-
-    ImGui::SameLine();
-
-    // Right 3D Viewport
-    ImGui::BeginChild("Split3D", ImVec2(halfW, drawH), true);
-    sceneOverlayOrigin_ = ImGui::GetWindowPos();
-    sceneOverlaySize_ = ImGui::GetWindowSize();
-    sceneOverlayValid_ = true;
-    ImGui::Text("3D Garment Viewport");
-    {
-      RenderFrame rFrame;
-      rFrame.viewportWidth = (uint32_t)halfW;
-      rFrame.viewportHeight = (uint32_t)drawH;
-    }
-    handleViewportCameraInput();
-    ImGui::EndChild();
-  }
-}
-
 SceneOverlayBounds AppShell::sceneOverlayBounds() const {
   return SceneOverlayBounds{
       sceneOverlayValid_,  sceneOverlayOrigin_.x, sceneOverlayOrigin_.y,
       sceneOverlaySize_.x, sceneOverlaySize_.y,   &camera_,
       &viewOptions_,
   };
-}
-
-void AppShell::submitAgentRequest(const std::string &prompt, bool approved) {
-  nlohmann::json snap = {{"scene_revision", agentRevision_},
-                         {"garment", session_ ? std::string(garmentKindName(
-                                                    session_->garmentKind()))
-                                              : std::string("active")}};
-  if (session_ && session_->hasActiveDocument()) {
-    const auto &d = session_->garmentDocument();
-    snap["document_id"] = d.documentId;
-    snap["garment_kind"] = d.garmentKind;
-    snap["document_revision"] = d.revision;
-    snap["construction_fingerprint"] = d.construction.fingerprintHex;
-    if (!session_->documentPath().empty())
-      snap["document_path"] = session_->documentPath();
-  }
-  nlohmann::json request = {{"prompt", prompt},
-                            {"session_id", "desktop_atelier"},
-                            {"user_id", "user_admin"},
-                            {"workspace_id", "ws_default"},
-                            {"expected_revision", agentRevision_},
-                            {"approved", approved},
-                            {"scene_snapshot", snap}};
-  lastSubmittedPrompt_ = prompt;
-  if (approved)
-    pendingApprovalPrompt_.clear();
-  agentStatus_ =
-      approved ? "Applying approved plan…" : "Planning and executing…";
-  agentRequestActive_ = true;
-  agentRequest_ = BackendClient::instance().agentRequestAsync(request);
-  chatLog_.push_back(std::string(approved ? "You [APPROVED]: " : "You: ") +
-                     prompt);
-}
-
-void AppShell::renderAICopilot() {
-  ImVec2 available = ImGui::GetContentRegionAvail();
-  ImGui::BeginChild("AICopilotWorkspace", available, false);
-
-  if (agentRequestActive_ && agentRequest_.valid()) {
-    if (agentRequest_.wait_for(std::chrono::seconds(0)) ==
-        std::future_status::ready) {
-      BackendCallResult response = agentRequest_.get();
-      agentRequestActive_ = false;
-      if (response.ok) {
-        agentRevision_ =
-            response.result.value("current_revision", agentRevision_);
-        agentRequestId_ =
-            response.result.value("request_id", response.requestId);
-        agentStatus_ = "Completed · revision " + std::to_string(agentRevision_);
-        chatLog_.push_back(
-            "Agent: " +
-            response.result.value("final_response", "Request completed."));
-        toolTrace_.clear();
-        bool needsApproval = false;
-        if (response.result.contains("plan") &&
-            response.result["plan"].is_array()) {
-          for (const auto &step : response.result["plan"]) {
-            toolTrace_.push_back("Plan · " +
-                                 step.value("tool", "unknown tool"));
-          }
-        }
-        if (response.result.contains("tool_results") &&
-            response.result["tool_results"].is_array()) {
-          for (const auto &result : response.result["tool_results"]) {
-            const bool job = result.value("dispatched_to_job", false) &&
-                             result.contains("job_id") &&
-                             result["job_id"].is_string();
-            const std::string ec = result.value("error_code", std::string());
-            if (ec == "APPROVAL_REQUIRED")
-              needsApproval = true;
-            if (result.contains("data") && result["data"].is_object()) {
-              const auto &d = result["data"];
-              if (d.contains("document_path") &&
-                  d["document_path"].is_string()) {
-                lastAgentDocumentPath_ = d["document_path"].get<std::string>();
-              } else if (d.contains("path") && d["path"].is_string()) {
-                lastAgentDocumentPath_ = d["path"].get<std::string>();
-              }
-            }
-            toolTrace_.push_back(
-                std::string(job                              ? "Job started · "
-                            : result.value("success", false) ? "Done · "
-                                                             : "Blocked · ") +
-                result.value("tool", "tool") +
-                (result.value("success", false)
-                     ? ""
-                     : " (" + (ec.empty() ? std::string("error") : ec) + ")"));
-            if (job)
-              agentJobs_.push_back({result["job_id"].get<std::string>(),
-                                    result.value("tool", "tool")});
-          }
-        }
-        if (needsApproval && !lastSubmittedPrompt_.empty()) {
-          pendingApprovalPrompt_ = lastSubmittedPrompt_;
-          agentStatus_ = "Approval required before design mutation";
-        }
-      } else {
-        agentStatus_ = "Backend unavailable · " + response.errorMessage;
-        chatLog_.push_back("Agent error: " + response.errorMessage);
-      }
-    }
-  }
-
-  ImGui::TextColored(ImVec4(0.45f, 0.80f, 1.0f, 1.0f), "AI FASHION COPILOT");
-  ImGui::SameLine();
-  ImGui::TextDisabled(
-      "governed planning · typed tools · human approval boundary");
-  if (session_ && session_->hasActiveDocument()) {
-    const auto &doc = session_->garmentDocument();
-    ImGui::TextDisabled(
-        "Active project: %s (%s) · rev %llu · fp %s%s", doc.name.c_str(),
-        doc.garmentKind.c_str(), (unsigned long long)doc.revision,
-        doc.construction.fingerprintHex.c_str(),
-        session_->documentPath().empty() ? " [save project to sync file path]"
-                                         : "");
-  }
-  ImGui::Separator();
-  ImGui::TextWrapped(
-      "Describe a garment change, simulation task, or production check. The "
-      "copilot plans typed operations, executes them through the backend, and "
-      "returns an auditable trace.");
-  ImGui::Spacing();
-
-  ImGui::TextDisabled("REQUEST");
-  ImGui::InputTextMultiline("##AgentPrompt", aiPrompt_, sizeof(aiPrompt_),
-                            ImVec2(-1.0f, 86.0f));
-  bool canRun = !agentRequestActive_ && aiPrompt_[0] != '\0';
-  if (!canRun)
-    ImGui::BeginDisabled();
-  if (ImGui::Button("Run governed agent", ImVec2(190.0f, 32.0f))) {
-    submitAgentRequest(std::string(aiPrompt_), false);
-  }
-  if (!canRun)
-    ImGui::EndDisabled();
-  if (!pendingApprovalPrompt_.empty() && !agentRequestActive_) {
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.52f, 0.12f, 1.0f));
-    if (ImGui::Button("Approve & Apply", ImVec2(150.0f, 32.0f))) {
-      submitAgentRequest(pendingApprovalPrompt_, true);
-    }
-    ImGui::PopStyleColor();
-  }
-  if (session_ && !lastAgentDocumentPath_.empty()) {
-    ImGui::SameLine();
-    if (ImGui::Button("Reload Updated Project", ImVec2(175.0f, 32.0f))) {
-      if (session_->openProjectDocument(lastAgentDocumentPath_, projectMessage_,
-                                        true)) {
-        applyFabricLook(*session_);
-        std::snprintf(projectPath_, sizeof(projectPath_), "%s",
-                      lastAgentDocumentPath_.c_str());
-      }
-    }
-  }
-  ImGui::SameLine();
-  ImGui::TextDisabled("%s", agentStatus_.c_str());
-
-  ImGui::Spacing();
-  ImGui::BeginChild("AgentTrace", ImVec2(-1.0f, available.y - 210.0f), true);
-  ImGui::TextDisabled("ACTIVITY TRACE");
-  if (!toolTrace_.empty()) {
-    for (const auto &trace : toolTrace_)
-      ImGui::BulletText("%s", trace.c_str());
-  } else {
-    ImGui::TextDisabled("No plan has been returned yet.");
-  }
-  ImGui::Separator();
-  for (const auto &message : chatLog_)
-    ImGui::TextWrapped("%s", message.c_str());
-  pollAgentJobs();
-  if (!agentJobs_.empty()) {
-    ImGui::Separator();
-    ImGui::TextDisabled("JOBS");
-    for (size_t i = 0; i < agentJobs_.size(); ++i) {
-      AgentJob &j = agentJobs_[i];
-      ImGui::PushID(static_cast<int>(i));
-      ImGui::Text("%s · %s · %s", j.tool.c_str(), j.id.c_str(),
-                  j.status.c_str());
-      const bool running = j.status == "RUNNING" || j.status == "QUEUED";
-      if (running) {
-        // Progress is the engine's own work units; 0 until the first unit
-        // completes (never estimated).
-        ImGui::ProgressBar(static_cast<float>(j.progress),
-                           ImVec2(220.0f, 0.0f));
-        ImGui::SameLine();
-        if (jobCancelActive_)
-          ImGui::BeginDisabled();
-        if (ImGui::Button("Cancel")) {
-          jobCancelActive_ = true;
-          // Jobs are workspace-scoped: the API rejects a status/cancel call
-          // without the job's workspace.
-          const std::string path =
-              "/api/v1/jobs/" + j.id + "/cancel?workspace_id=ws_default";
-          jobCancel_ = std::async(std::launch::async, [path]() {
-            return BackendClient::instance().postSync(path,
-                                                      nlohmann::json::object());
-          });
-          j.status = "CANCELLING";
-        }
-        if (jobCancelActive_)
-          ImGui::EndDisabled();
-      }
-      if (!j.error.empty())
-        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s",
-                           j.error.c_str());
-      if (!j.report.empty())
-        ImGui::TextWrapped("%s", j.report.c_str());
-      ImGui::PopID();
-    }
-  }
-  ImGui::EndChild();
-  ImGui::EndChild();
 }
 
 void AppShell::pollAgentJobs() {
@@ -1329,7 +717,7 @@ void AppShell::pollAgentJobs() {
         j.error = "status unavailable: " + r.errorMessage;
       } else {
         j.error.clear();
-        j.status = r.result.value("status", j.status);
+        j.status = jsonText(r.result, "status", j.status);
         if (r.result.contains("progress") && r.result["progress"].is_number())
           j.progress = r.result["progress"].get<double>();
         if (r.result.contains("error") && r.result["error"].is_string())
@@ -1341,6 +729,9 @@ void AppShell::pollAgentJobs() {
             j.report = res["report_markdown"].get<std::string>();
           else if (res.contains("reason") && res["reason"].is_string())
             j.report = res["reason"].get<std::string>();
+          if (const std::string path = jsonText(res, "document_path", "");
+              !path.empty() && j.status == "COMPLETED")
+            lastAgentDocumentPath_ = path; // a designed garment, in its own file
         }
       }
     }
@@ -1366,201 +757,6 @@ void AppShell::pollAgentJobs() {
   }
 }
 
-void AppShell::renderContextInspector(XPBDClothSolver &cpuSolver,
-                                      GPUXPBDClothSolver &gpuSolver,
-                                      GarmentMesh &clothMesh,
-                                      bool &useGPUBackend, bool &isSimulating) {
-  if (inspectorCollapsed_) {
-    if (ImGui::Button("<< Inspector", ImVec2(-1, 32)))
-      inspectorCollapsed_ = false;
-    return;
-  }
-
-  ImGui::TextDisabled("INSPECTOR");
-  ImGui::SameLine(ImGui::GetWindowWidth() - 32.0f);
-  if (ImGui::Button(">>", ImVec2(24, 20)))
-    inspectorCollapsed_ = true;
-  ImGui::Separator();
-
-  if (activeWorkspace_ == WorkspaceType::PATTERN) {
-    ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.4f, 1.0f),
-                       "Pattern Geometry Inspector:");
-    for (size_t i = 0; i < appState_->activeGarment.panels.size(); ++i) {
-      const auto &p = appState_->activeGarment.panels[i];
-      if (ImGui::TreeNode((void *)(uintptr_t)i, "Panel: %s", p.name.c_str())) {
-        ImGui::Text("Vertices: %d", (int)p.boundary.points.size());
-        ImGui::Text("Semantic Edges: %d", (int)p.semanticEdges.size());
-        ImGui::Text("3D Pos: (%.2f, %.2f, %.2f)", p.offset3D.x, p.offset3D.y,
-                    p.offset3D.z);
-        if (ImGui::Button("Select Panel")) {
-          selectionContext_.selectPanel((int)i, p.name);
-        }
-        ImGui::TreePop();
-      }
-    }
-    ImGui::Separator();
-    ImGui::Text("Seams (%d):", (int)appState_->activeGarment.seams.size());
-    for (size_t i = 0; i < appState_->activeGarment.seams.size(); ++i) {
-      const auto &s = appState_->activeGarment.seams[i];
-      ImGui::BulletText("Seam #%d: Panel %llu -> Panel %llu", (int)i,
-                        (unsigned long long)s.panelA.value,
-                        (unsigned long long)s.panelB.value);
-    }
-  } else if (activeWorkspace_ == WorkspaceType::SIMULATION) {
-    ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.4f, 1.0f),
-                       "Physics Solver Controls:");
-    if (ImGui::Button(isSimulating ? "Pause Simulation (Space)"
-                                   : "Play Simulation (Space)",
-                      ImVec2(-1, 32))) {
-      isSimulating = !isSimulating;
-    }
-    if (ImGui::Button("Reset Garment (re-fit)", ImVec2(-1, 28)) && session_) {
-      session_->resetGarment();
-    }
-
-    ImGui::Separator();
-    ImGui::Text("Backend Execution:");
-    if (ImGui::RadioButton("CPU XPBD Solver", !useGPUBackend))
-      useGPUBackend = false;
-    if (gpuSolver.isGPUAvailable()) {
-      if (ImGui::RadioButton("GPU XPBD (Compute Shader)", useGPUBackend))
-        useGPUBackend = true;
-    } else {
-      ImGui::TextDisabled("GPU XPBD (Unavailable)");
-    }
-
-    ImGui::Separator();
-    ImGui::Text("Fabric Parameters:");
-    static float stiffness = 100.0f;
-    static float damping = 0.05f;
-    static float massDensity = 0.25f;
-    ImGui::SliderFloat("Stiffness", &stiffness, 10.0f, 500.0f);
-    ImGui::SliderFloat("Damping", &damping, 0.01f, 0.20f);
-    ImGui::SliderFloat("Density (kg/m2)", &massDensity, 0.10f, 1.00f);
-  } else if (activeWorkspace_ == WorkspaceType::MATERIAL) {
-    ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.4f, 1.0f),
-                       "PBR Material Inspector:");
-    static float baseColor[3] = {0.85f, 0.82f, 0.78f};
-    static float roughness = 0.75f;
-    static float sheen = 0.05f;
-    static float weaveScale = 1.2f;
-
-    ImGui::ColorEdit3("Base Color", baseColor);
-    ImGui::SliderFloat("Roughness", &roughness, 0.0f, 1.0f);
-    ImGui::SliderFloat("Fabric Sheen", &sheen, 0.0f, 1.0f);
-    ImGui::SliderFloat("Weave Scale (mm)", &weaveScale, 0.1f, 5.0f);
-  } else if (activeWorkspace_ == WorkspaceType::PRODUCTION) {
-    ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.4f, 1.0f), "Production Inspector:");
-    ImGui::Text("Base Size: M | Range: XS - XXL");
-    ImGui::Text("Fabric Width: 150 cm");
-    ImGui::Text("Efficiency: 84.5%% | Waste: 0.32 m2");
-    if (ImGui::Button("Generate Tech Pack", ImVec2(-1, 32))) {
-    }
-  } else { // DESIGN & Default
-    ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.4f, 1.0f), "Selection Context:");
-    if (selectionContext_.type == SelectionType::NONE) {
-      ImGui::TextDisabled(
-          "No item selected. Click a panel in 2D View or Garment in 3D View.");
-    } else {
-      ImGui::Text("Selected: %s", selectionContext_.name.c_str());
-      ImGui::Text("ID: %s", selectionContext_.entityId.c_str());
-    }
-
-    ImGui::Separator();
-    // The garment actually simulated (a fixed T-shirt label was shown for every
-    // garment before).
-    if (session_)
-      constructionTree_.render(
-          std::string(garmentKindName(session_->garmentKind())),
-          ConstructionGraph{});
-    else
-      constructionTree_.render(GarmentType::T_SHIRT, ConstructionGraph{});
-  }
-}
-
-void AppShell::renderBottomPanel(XPBDClothSolver &cpuSolver,
-                                 GPUXPBDClothSolver &gpuSolver,
-                                 bool &useGPUBackend, bool &isSimulating,
-                                 float lastSimStepMs) {
-  if (bottomPanelCollapsed_) {
-    if (ImGui::Button("^ Open Bottom Panel (Timeline / Simulation / Activity)",
-                      ImVec2(-1, 24)))
-      bottomPanelCollapsed_ = false;
-    return;
-  }
-
-  if (ImGui::BeginTabBar("BottomPanelTabs")) {
-    if (ImGui::BeginTabItem("Timeline & Simulation Status")) {
-      ImGui::Text("Simulation State: %s", isSimulating ? "RUNNING" : "PAUSED");
-      ImGui::SameLine(ImGui::GetWindowWidth() - 200.0f);
-      if (ImGui::Button("Collapse Panel v"))
-        bottomPanelCollapsed_ = true;
-
-      ImGui::Text("Active Backend: %s",
-                  useGPUBackend && gpuSolver.isGPUAvailable()
-                      ? "GPU XPBD (OpenGL 4.3 Compute)"
-                      : "CPU XPBD");
-      ImGui::Text(
-          "Particles: %d  |  Dispatches: %llu  |  Last Step Time: %.3f ms",
-          useGPUBackend ? gpuSolver.diagnostics.particleCount
-                        : cpuSolver.diagnostics.particleCount,
-          (unsigned long long)(useGPUBackend
-                                   ? gpuSolver.diagnostics.computeDispatchCount
-                                   : 0),
-          lastSimStepMs);
-      ImGui::EndTabItem();
-    }
-    if (ImGui::BeginTabItem("AI Copilot Log & Tools")) {
-      ImGui::Text("AI Conversation & Tool Activity:");
-      for (const auto &msg : chatLog_) {
-        ImGui::TextUnformatted(msg.c_str());
-      }
-      ImGui::Separator();
-      for (const auto &t : toolTrace_) {
-        ImGui::BulletText("%s", t.c_str());
-      }
-      ImGui::EndTabItem();
-    }
-    if (ImGui::BeginTabItem("Validation & Quality")) {
-      reconstructionPanel_.Draw();
-      ImGui::EndTabItem();
-    }
-    ImGui::EndTabBar();
-  }
-}
-
-void AppShell::renderStatusBar(bool isSimulating, bool useGPUBackend,
-                               GPUXPBDClothSolver &gpuSolver) {
-  if (session_ && session_->hasActiveDocument()) {
-    ImGui::Text("Project: %s (rev %llu%s)",
-                session_->garmentDocument().name.c_str(),
-                (unsigned long long)session_->garmentDocument().revision,
-                session_->documentDirty() ? "*" : "");
-  } else {
-    ImGui::Text("Project: CLO3D Atelier");
-  }
-  ImGui::SameLine();
-  ImGui::Text("  |  Workspace: %s",
-              activeWorkspace_ == WorkspaceType::DESIGN
-                  ? "3D Design Studio"
-                  : (activeWorkspace_ == WorkspaceType::PATTERN
-                         ? "2D Pattern CAD"
-                         : (activeWorkspace_ == WorkspaceType::SIMULATION
-                                ? "Cloth Physics"
-                                : "Production / AI")));
-
-  ImGui::SameLine();
-  ImGui::Text("  |  Solver: %s", isSimulating ? "RUNNING" : "PAUSED");
-
-  ImGui::SameLine();
-  ImGui::Text("  |  Backend: %s", useGPUBackend && gpuSolver.isGPUAvailable()
-                                    ? "GPU XPBD Zero-Copy"
-                                    : "CPU XPBD");
-
-  ImGui::SameLine(ImGui::GetWindowWidth() - 160.0f);
-  ImGui::Text("FPS: %.1f", ImGui::GetIO().Framerate);
-}
-
 void AppShell::renderProjectModals() {
   if (showNewProjectModal_) {
     ImGui::OpenPopup("New Garment Project");
@@ -1577,6 +773,8 @@ void AppShell::renderProjectModals() {
 
   if (ImGui::BeginPopupModal("New Garment Project", nullptr,
                              ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::TextDisabled("Pick a garment to start from. You can change "
+                        "everything later.");
     const auto &kinds = clo3d::doc::supportedGarmentKinds();
     if (newDocKindIndex_ < 0 ||
         newDocKindIndex_ >= static_cast<int>(kinds.size()))
@@ -1608,6 +806,8 @@ void AppShell::renderProjectModals() {
 
   if (ImGui::BeginPopupModal("Open Garment Project", nullptr,
                              ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::TextDisabled("Paste the path of a project file. Tip: projects in "
+                        "the projects folder also show up in the Library.");
     ImGui::InputText("Document Path (.json/.clo3d)", projectPath_,
                      sizeof(projectPath_));
     if (ImGui::Button("Load", ImVec2(110, 0)) && session_) {
@@ -1623,6 +823,7 @@ void AppShell::renderProjectModals() {
 
   if (ImGui::BeginPopupModal("Save Garment Project As", nullptr,
                              ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::TextDisabled("Where should I save your project?");
     ImGui::InputText("Save Path (.clo3d.json)", projectPath_,
                      sizeof(projectPath_));
     if (ImGui::Button("Save", ImVec2(110, 0)) && session_) {
@@ -1635,10 +836,57 @@ void AppShell::renderProjectModals() {
     ImGui::EndPopup();
   }
   renderUnsavedChangesDialog();
+  bool restored = false;
+  if (contexts_ && contextsUi_.unsavedSettings(*contexts_, projectMessage_))
+    restored = true;
+  if (contexts_ && recovery_) {
+    const bool asking =
+        contexts_->pending() || (session_ && session_->replacementPending());
+    restored |= contextsUi_.recoveredWork(*recovery_, asking, projectMessage_);
+  }
+  if (restored && session_) applyFabricLook(*session_);
+}
+
+void AppShell::pollAssistant() {
+  try {
+    pollAgentResponse();
+    pollAgentJobs();
+  } catch (const std::exception &e) {
+    // get() has emptied the future that failed; one that is still running
+    // keeps its flag.
+    agentRequestActive_ = agentRequestActive_ && agentRequest_.valid();
+    jobPollActive_ = jobPollActive_ && jobPoll_.valid();
+    jobCancelActive_ = jobCancelActive_ && jobCancel_.valid();
+    agentStatus_ = "Ready when you are";
+    chat_.push_back({ChatMessage::Role::Assistant,
+                     "Sorry, I got an answer I couldn't read. Your design "
+                     "wasn't changed here.",
+                     {},
+                     e.what(),
+                     false});
+    chatScrollToBottom_ = true;
+    chatLog_.push_back(std::string("Assistant answer unreadable: ") + e.what());
+  }
+}
+
+bool AppShell::requestClose() {
+  if (closeApproved_ || !session_) return true;
+  const auto approve = [this](std::string &m) {
+    closeApproved_ = true;
+    m = "Closing";
+    return true;
+  };
+  // Settings first (saree outfit, footwear, accessories), then the document.
+  if (contexts_)
+    contexts_->request("Close CLO3D Atelier", EditingContexts::kAll, true,
+                       approve, projectMessage_);
+  else
+    session_->replaceDocument("Close CLO3D Atelier", approve, projectMessage_);
+  return closeApproved_;
 }
 
 // Phase 14: the one question that protects unsaved edits from every document
-// replacement (New, Open, garment switch, agent reload). Shown while the session
+// replacement (New, Open, garment switch, agent reload) and from closing. Shown while the session
 // holds a pending replacement; it stays open until answered (Save and continue /
 // Discard changes / Cancel). Answers given after the document changed are
 // refused by the session as stale.
@@ -1652,9 +900,21 @@ void AppShell::renderUnsavedChangesDialog() {
   if (!unsavedDialogOpen_) {
     unsavedDialogOpen_ = true;
     unsavedDialogMessage_.clear();
-    const std::string def = session_->documentPath().empty()
-                                ? std::string(projectPath_)
-                                : session_->documentPath();
+    // A document that was never saved is offered a free file name: the last
+    // project path usually belongs to another project.
+    std::string def = session_->documentPath();
+    if (def.empty()) {
+      def = projectPath_;
+      std::error_code ec;
+      const std::string ext = ".clo3d.json";
+      const std::string stem =
+          def.size() > ext.size() &&
+                  def.compare(def.size() - ext.size(), ext.size(), ext) == 0
+              ? def.substr(0, def.size() - ext.size())
+              : def;
+      for (int k = 2; std::filesystem::exists(def, ec) && k < 10000; ++k)
+        def = stem + "-" + std::to_string(k) + ext;
+    }
     std::snprintf(unsavedSavePath_, sizeof(unsavedSavePath_), "%s", def.c_str());
     ImGui::SetNextWindowFocus();
   }
@@ -1664,14 +924,21 @@ void AppShell::renderUnsavedChangesDialog() {
                           ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
   ImGui::Begin("Unsaved changes", nullptr,
                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
-  ImGui::Text("'%s' (rev %llu) has unsaved changes.", d.name.c_str(),
-              static_cast<unsigned long long>(d.revision));
-  ImGui::TextWrapped("Requested: %s", p ? p->action.c_str() : "");
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 440.0f);
+  ImGui::PushFont(studio::fonts().strong, 0.0f);
+  ImGui::Text("Save your changes to \"%s\" first?", d.name.c_str());
+  ImGui::PopFont();
+  ImGui::TextDisabled("Next up: %s. Your latest edits (revision %llu) "
+                      "haven't been saved yet, and I don't want you to lose "
+                      "them.",
+                      p ? p->action.c_str() : "continue",
+                      static_cast<unsigned long long>(d.revision));
   if (session_->pendingReplacementStale())
-    ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f),
-                       "The document changed after this question was asked: "
-                       "Save / Discard will be refused. Cancel and repeat the "
-                       "action.");
+    ImGui::TextColored(studio::Palette::warning(),
+                       "Heads up: the design changed after I asked. Choose "
+                       "Cancel, then try again so nothing gets mixed up.");
+  ImGui::PopTextWrapPos();
+  ImGui::Spacing();
   ImGui::InputText("Save to", unsavedSavePath_, sizeof(unsavedSavePath_));
   std::string m;
   bool answered = false, ok = false;
@@ -1756,20 +1023,9 @@ void AppShell::renderOutfitTab(SimulationSession &session) {
                      "Blouse and drape changes are applied with "
                      "'Initialise drape' (rebuild + fit); design changes are "
                      "live (render only).");
-  if (session.outfitJob().busy()) {
-    // Background build (OutfitBuildJob): the UI, camera and panels stay
-    // interactive.
-    const std::string phase = session.outfitJob().phase();
-    char label[128];
-    std::snprintf(label, sizeof label, "Preparing outfit: %s (%.0f s)",
-                  phase.c_str(), session.outfitJob().seconds());
-    ImGui::ProgressBar(session.outfitJob().progress(), ImVec2(-1, 0), label);
-    if (ImGui::Button("Cancel outfit build", ImVec2(-1, 0)))
-      session.cancelOutfitBuild();
-  }
-  if (session.fitting())
-    ImGui::ProgressBar(session.fitProgress(), ImVec2(-1, 0),
-                       "Fitting / settling...");
+  if (contexts_)
+    contextsUi_.contextBar(*contexts_, EditingContexts::Saree, outfitMessage_);
+  garmentWorkBar(session);
   ImGui::TextWrapped("%s", session.status().c_str());
 
   if (ImGui::CollapsingHeader("Blouse", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -1814,7 +1070,7 @@ void AppShell::renderOutfitTab(SimulationSession &session) {
       ImGui::SliderInt("Hooks", &b.hooks, 2, 8);
       ImGui::TreePop();
     }
-    if (ImGui::Button("Fit blouse only", ImVec2(-1, 0)) && !session.fitting()) {
+    if (ImGui::Button("Fit blouse only", ImVec2(-1, 0))) {
       session.rebuildOutfit(false);
       applyFabricLook(session);
     }
@@ -1988,12 +1244,11 @@ void AppShell::renderOutfitTab(SimulationSession &session) {
   }
 
   if (ImGui::CollapsingHeader("Simulation", ImGuiTreeNodeFlags_DefaultOpen)) {
-    if (ImGui::Button("Initialise drape (rebuild + settle)", ImVec2(-1, 0)) &&
-        !session.fitting()) {
+    if (ImGui::Button("Initialise drape (rebuild + settle)", ImVec2(-1, 0))) {
       session.rebuildOutfit(true);
       applyFabricLook(session);
     }
-    if (outfitActive && !session.fitting()) {
+    if (outfitActive) {
       bool &simulating = session.isSimulating();
       if (ImGui::Button(simulating ? "Pause" : "Start simulation",
                         ImVec2(120, 0)))
@@ -2075,38 +1330,19 @@ void AppShell::renderOutfitTab(SimulationSession &session) {
     static char path[260] = "saree_outfit.json";
     ImGui::InputText("File", path, sizeof(path));
     if (ImGui::Button("Save", ImVec2(100, 0))) {
-      const bool saved = session.saveOutfit(path, outfitMessage_);
-      // The outfit format writes only its own keys, so footwear and accessories
-      // are added afterwards.
-      if (saved && footwear_) {
-        std::string footwearMessage;
-        if (!footwear_->embedInOutfit(path, footwearMessage))
-          outfitMessage_ += "; " + footwearMessage;
-      }
-      if (saved && accessories_) {
-        std::string accessoriesMessage;
-        if (!accessories_->embedInOutfit(path, accessoriesMessage))
-          outfitMessage_ += "; " + accessoriesMessage;
-      }
+      // One complete file: saree outfit, footwear and accessories.
+      if (contexts_)
+        contexts_->saveOutfit(path, outfitMessage_);
+      else
+        session.saveOutfit(path, outfitMessage_);
     }
     ImGui::SameLine();
-    if (ImGui::Button("Load", ImVec2(100, 0)) && !session.fitting()) {
-      const bool loaded = session.loadOutfit(path, outfitMessage_);
+    if (ImGui::Button("Load", ImVec2(100, 0))) {
+      if (contexts_)
+        contexts_->loadOutfit(path, outfitMessage_);
+      else
+        session.loadOutfit(path, outfitMessage_);
       applyFabricLook(session);
-      if (loaded && footwear_) {
-        std::string footwearMessage;
-        if (!footwear_->applyFromOutfit(path, footwearMessage))
-          outfitMessage_ += "; " + footwearMessage;
-        else if (!footwearMessage.empty())
-          outfitMessage_ += "; " + footwearMessage;
-      }
-      if (loaded && accessories_) {
-        std::string accessoriesMessage;
-        if (!accessories_->applyFromOutfit(path, accessoriesMessage))
-          outfitMessage_ += "; " + accessoriesMessage;
-        else if (!accessoriesMessage.empty())
-          outfitMessage_ += "; " + accessoriesMessage;
-      }
     }
     if (!outfitMessage_.empty())
       ImGui::TextWrapped("%s", outfitMessage_.c_str());

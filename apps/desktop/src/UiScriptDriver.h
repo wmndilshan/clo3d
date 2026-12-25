@@ -24,20 +24,45 @@
 //   {"expect": [ {"ptr": "/json/pointer", "eq"|"ne"|"ge"|"le"|"contains"|"not_contains"|"exists"|"eq_var"|"ne_var": ...},
 //                {"file": "path", "exists": true, "min_bytes": N} ]}
 //   {"save": {"ptr": "/...", "as": "name"}}                remember a state value (compare later with eq_var)
+//   {"close_window": true}                                 the window's close button / Alt+F4 (sets the same GLFW flag)
+//   {"expect_exit": true}                                  the application closes now (must be the last step; closing at
+//                                                          any other step fails the run)
+//   {"expect_stripes": {"rect": "/ptr", "y_frac": 0.7, "min": N, "max": M}}   reads the drawn pixels: light / dark changes
+//                                                          along the middle 60 % of a row of the screen rectangle at /ptr
+//   {"wait_until": [ ...expectations... ], "timeout_frames": N}   until they all hold (phase 15)
+//   {"kill_process": true}                                 the process ends at once, as in a crash (phase 15): no cleanup,
+//                                                          no destructors, exit code 9
+//   {"end_session": true}                                  the window gets Windows' "session is ending" message (phase 15)
+//   {"frames_begin": "name"} / {"frames_end": "name"}      measure the frames in between (UI_FRAMES line; phase 15)
+//   {"scene_save": "name"}                                 remember the 3D scene as drawn (phase 16), without its upper part, where the text about
+//                                                          the garment is
+//   {"scene_compare": {"with": "name", "min": 0.01, "max": 1}}   the share of its pixels that differ now
+//   {"fit_control": {"fail_at": N} | {"hold_at": N} | {"release": true} | {}}   fits started afterwards (phase 16): end with an injected error
+//                                                          at step N / wait at step N until "release" or a cancel / run normally ({}).
+//                                                          Replaces waiting for a moment inside a fit; the arithmetic is not touched
 //   {"log": "text"}
 // The state is a JSON snapshot taken after the frame (UiScriptDriver::State callback): document, panel feedback,
 // build result, fit report, metrics, files.
+#include "DocumentOutfitJob.h"
+#include "cpp/fitting/GarmentFitJob.h"
 #include "cpp/ui_test/ImGuiTestHooks.h"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
+#include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace clo3d::ui {
 
@@ -55,6 +80,42 @@ public:
         if (script_.contains("clean"))
             for (const auto& c : script_["clean"]) { std::error_code ec; std::filesystem::remove(c.get<std::string>(), ec); }
         return true;
+    }
+    // Reads `width` RGB pixels from (x, y) (top-left origin) of the frame just drawn.
+    using ReadRow = std::function<std::vector<uint8_t>(int x, int y, int width)>;
+    void setReadRow(ReadRow f) { readRow_ = std::move(f); }
+    void setCloseWindow(std::function<void()> f) { closeWindow_ = std::move(f); }
+    void setEndSession(std::function<void()> f) { endSession_ = std::move(f); }
+    // Applies a "fit_control" to the application's next fits.
+    void setFitControl(std::function<void(const nlohmann::json&)> f) { fitControl_ = std::move(f); }
+    // The test hook of a "fit_control" step, for the fit job. "release" lets every fit held so far go on.
+    static std::function<void(const char*, const clo3d::BackgroundJob<clo3d::GarmentFitResult, DocumentOwner>::Run&)> fitHook(const nlohmann::json& c) {
+        static const auto released = std::make_shared<std::atomic<int>>(0);
+        if (c.value("release", false)) ++*released;
+        const int failAt = c.value("fail_at", -1), holdAt = c.value("hold_at", -1);
+        if (failAt < 0 && holdAt < 0) return {};
+        return [failAt, holdAt, gate = released, open = released->load()](const char* point, const auto& run) {
+            if (std::strcmp(point, "step") != 0) return;
+            const int step = run.pointCount("step");
+            if (step == failAt) throw std::runtime_error("injected fitting failure");
+            while (step == holdAt && *gate == open && !run.cancelRequested()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        };
+    }
+    void setKill(std::function<void()> f) { kill_ = std::move(f); }
+    // Main-thread time of the last frame, from the start of the loop to the buffer swap.
+    void frameTime(double ms) { if (measuring_) frameMs_.push_back(ms); }
+    // The application is about to close (its close request was approved).
+    void appClosing() {
+        if (done_) return;
+        const auto& steps = script_["steps"];
+        // The approving click / close request may still be settling (it only waits then): the exit belongs to the next step.
+        const bool settling = step_ < steps.size() && ((steps[step_].contains("click") && sub_ >= 2) || steps[step_].contains("close_window"));
+        const size_t i = settling ? step_ + 1 : step_;
+        if (i + 1 == steps.size() && steps[i].contains("expect_exit")) {
+            std::printf("UI_OK the application closed\n");
+            step_ = steps.size();
+            finish(true, "");
+        } else fail("the application closed unexpectedly");
     }
     bool done() const { return done_; }
     bool passed() const { return passed_; }
@@ -84,10 +145,56 @@ public:
         ++stepFrames_;
         if (stepFrames_ > maxFramesPerStep(s)) { fail("timed out after " + std::to_string(stepFrames_) + " frames"); return; }
         if (s.contains("log")) { std::printf("UI_LOG %s\n", s["log"].get<std::string>().c_str()); next(); return; }
+        if (s.contains("expect_exit")) return;   // passed by appClosing(); fails by timeout if the application stays open
+        if (s.contains("close_window")) {
+            if (stepFrames_ == 1) { if (!closeWindow_) { fail("close_window: no window"); return; } closeWindow_(); }
+            if (stepFrames_ >= 4) next();   // the main loop has handled the request and drawn its effect
+            return;
+        }
+        if (s.contains("end_session")) { if (endSession_) endSession_(); next(); return; }
+        if (s.contains("kill_process")) { std::printf("UI_KILL\n"); std::fflush(stdout); if (kill_) kill_(); fail("kill_process: still running"); return; }
+        if (s.contains("frames_begin")) { frameMs_.clear(); measuring_ = true; next(); return; }
+        if (s.contains("frames_end")) { reportFrames(s["frames_end"].get<std::string>()); next(); return; }
+        if (s.contains("scene_save") || s.contains("scene_compare")) {
+            const nlohmann::json r = state()["scene_rect"];
+            std::vector<uint8_t> now;
+            const int x0 = r[0], y0 = r[1], x1 = r[2], y1 = r[3];
+            for (int y = y0 + (y1 - y0) / 5; readRow_ && y < y1 - 30; y += 3) { const auto row = readRow_(x0 + 2, y, x1 - x0 - 4); now.insert(now.end(), row.begin(), row.end()); }
+            if (now.empty()) { fail("the 3D scene is not visible"); return; }
+            if (s.contains("scene_save")) { scenes_[s["scene_save"].get<std::string>()] = std::move(now); next(); return; }
+            const auto& c = s["scene_compare"];
+            const auto& before = scenes_[c["with"].get<std::string>()];
+            size_t differ = 0;
+            for (size_t i = 0; i + 2 < now.size() && before.size() == now.size(); i += 3) differ += std::abs(now[i] - before[i]) + std::abs(now[i + 1] - before[i + 1]) + std::abs(now[i + 2] - before[i + 2]) > 12;
+            const double share = before.size() == now.size() ? 3.0 * static_cast<double>(differ) / static_cast<double>(now.size()) : 1.0;
+            std::printf("UI_SCENE differs from \"%s\" in %.4f of %zu pixels\n", c["with"].get<std::string>().c_str(), share, now.size() / 3);
+            if (share < c.value("min", 0.0) || share > c.value("max", 1.0)) { fail("3D scene: " + std::to_string(share) + " of the pixels differ from \"" + c["with"].get<std::string>() + "\""); return; }
+            next();
+            return;
+        }
+        if (s.contains("fit_control")) { if (fitControl_) fitControl_(s["fit_control"]); next(); return; }
+        if (s.contains("wait_until")) { std::string why; if (holds(s["wait_until"], state(), why)) { std::printf("UI_OK reached after %d frames\n", stepFrames_); next(); } return; }
         if (s.contains("wait_frames")) { if (stepFrames_ >= s["wait_frames"].get<int>()) next(); return; }
         if (s.contains("wait_idle")) {
             const nlohmann::json st = state();
             if (!st["busy"].get<bool>() && stepFrames_ > 2) next();
+            return;
+        }
+        if (s.contains("expect_stripes")) {
+            const auto& c = s["expect_stripes"];
+            const nlohmann::json r = state()[nlohmann::json::json_pointer(c["rect"].get<std::string>())];
+            const float x0 = r[0], y0 = r[1], x1 = r[2], y1 = r[3];
+            const int w = static_cast<int>((x1 - x0) * 0.6f);
+            const std::vector<uint8_t> px = readRow_ && w > 0 ? readRow_(static_cast<int>(x0 + (x1 - x0) * 0.2f), static_cast<int>(y0 + (y1 - y0) * c.value("y_frac", 0.7f)), w)
+                                                              : std::vector<uint8_t>();
+            int lo = 255, hi = 0, changes = 0;
+            for (size_t i = 0; i + 2 < px.size(); i += 3) { lo = std::min<int>(lo, px[i]); hi = std::max<int>(hi, px[i]); }
+            bool light = !px.empty() && px[0] > (lo + hi) / 2;
+            for (size_t i = 3; hi - lo > 40 && i + 2 < px.size(); i += 3)
+                if ((px[i] > (lo + hi) / 2) != light) { light = !light; ++changes; }
+            std::printf("UI_PIXELS width=%d red=%d..%d changes=%d\n", w, lo, hi, changes);
+            if (changes < c.value("min", 0) || changes > c.value("max", 1000000)) { fail("stripes: " + std::to_string(changes) + " light / dark changes"); return; }
+            next();
             return;
         }
         if (s.contains("expect")) { expect(s["expect"], state()); return; }
@@ -114,7 +221,7 @@ public:
 
     nlohmann::json resultJson() const {
         return {{"script", name_}, {"passed", passed_}, {"steps_run", step_}, {"steps_total", script_.contains("steps") ? script_["steps"].size() : 0},
-                {"frames", frame_}, {"error", error_}};
+                {"frames", frame_}, {"error", error_}, {"measured", frames_}};
     }
 
 private:
@@ -127,11 +234,31 @@ private:
     ImVec2 pos_{0, 0};
     std::vector<std::function<void(ImGuiIO&)>> pending_;
     std::map<std::string, nlohmann::json> vars_;
+    std::function<void()> closeWindow_;
+    std::function<void()> endSession_, kill_;
+    std::function<void(const nlohmann::json&)> fitControl_;
+    ReadRow readRow_;
+    std::map<std::string, std::vector<uint8_t>> scenes_;
+    bool measuring_ = false;
+    std::vector<double> frameMs_;
+    nlohmann::json frames_ = nlohmann::json::object();
+
+    void reportFrames(const std::string& name) {
+        measuring_ = false;
+        std::vector<double> v = frameMs_;
+        std::sort(v.begin(), v.end());
+        if (v.empty()) return;
+        auto at = [&](double q) { return v[std::min(v.size() - 1, static_cast<size_t>(q * static_cast<double>(v.size())))]; };
+        const auto over = [&](double ms) { return static_cast<size_t>(v.end() - std::upper_bound(v.begin(), v.end(), ms)); };
+        frames_[name] = {{"frames", v.size()}, {"median_ms", at(0.5)}, {"p95_ms", at(0.95)}, {"max_ms", v.back()}, {"over_33ms", over(33.4)}, {"over_100ms", over(100.0)}};
+        std::printf("UI_FRAMES %s %s\n", name.c_str(), frames_[name].dump().c_str());
+    }
 
     static int maxFramesPerStep(const nlohmann::json& s) {
         if (s.contains("timeout_frames")) return s["timeout_frames"].get<int>();
         if (s.contains("wait_frames")) return s["wait_frames"].get<int>() + 2;
         if (s.contains("wait_idle")) return 60 * 60 * 20;   // 20 min at 60 fps
+        if (s.contains("wait_until")) return 60 * 60 * 5;
         return 600;
     }
     void next() { ++step_; sub_ = 0; scrollTries_ = 0; }
@@ -328,6 +455,13 @@ private:
     }
 
     void expect(const nlohmann::json& checks, const nlohmann::json& st) {
+        std::string why;
+        if (!holds(checks, st, why)) { fail(why); return; }
+        std::printf("UI_OK expectations (%zu)\n", checks.size());
+        next();
+    }
+    bool holds(const nlohmann::json& checks, const nlohmann::json& st, std::string& why) {
+        auto fail = [&why](const std::string& w) { why = w; };
         for (const auto& c : checks) {
             if (c.contains("file")) {   // a file the UI wrote (save, render)
                 std::error_code ec;
@@ -336,7 +470,7 @@ private:
                 const auto bytes = there ? std::filesystem::file_size(fp, ec) : 0;
                 if (there != c.value("exists", true) || (there && bytes < c.value("min_bytes", 1ull))) {
                     fail("file " + fp + (there ? " present, " + std::to_string(bytes) + " bytes" : " missing"));
-                    return;
+                    return false;
                 }
                 continue;
             }
@@ -344,35 +478,34 @@ private:
             const auto ptr = nlohmann::json::json_pointer(p);
             const bool has = st.contains(ptr);
             if (c.contains("exists")) {
-                if (has != c["exists"].get<bool>()) { fail("expected " + p + (has ? " absent" : " present")); return; }
+                if (has != c["exists"].get<bool>()) { fail("expected " + p + (has ? " absent" : " present")); return false; }
                 continue;
             }
-            if (!has) { fail("no state at " + p); return; }
+            if (!has) { fail("no state at " + p); return false; }
             const nlohmann::json& v = st[ptr];
             auto bad = [&](const std::string& what) { fail(p + " = " + v.dump() + ": expected " + what); };
-            if (c.contains("eq") && v != c["eq"]) { bad("== " + c["eq"].dump()); return; }
-            if (c.contains("ne") && v == c["ne"]) { bad("!= " + c["ne"].dump()); return; }
-            if (c.contains("ge") && !(v.is_number() && v.get<double>() >= c["ge"].get<double>())) { bad(">= " + c["ge"].dump()); return; }
-            if (c.contains("le") && !(v.is_number() && v.get<double>() <= c["le"].get<double>())) { bad("<= " + c["le"].dump()); return; }
+            if (c.contains("eq") && v != c["eq"]) { bad("== " + c["eq"].dump()); return false; }
+            if (c.contains("ne") && v == c["ne"]) { bad("!= " + c["ne"].dump()); return false; }
+            if (c.contains("ge") && !(v.is_number() && v.get<double>() >= c["ge"].get<double>())) { bad(">= " + c["ge"].dump()); return false; }
+            if (c.contains("le") && !(v.is_number() && v.get<double>() <= c["le"].get<double>())) { bad("<= " + c["le"].dump()); return false; }
             if (c.contains("contains") && !(v.is_string() && v.get<std::string>().find(c["contains"].get<std::string>()) != std::string::npos)) {
                 bad("to contain " + c["contains"].dump());
-                return;
+                return false;
             }
             if (c.contains("not_contains") && v.is_string() && v.get<std::string>().find(c["not_contains"].get<std::string>()) != std::string::npos) {
                 bad("not to contain " + c["not_contains"].dump());
-                return;
+                return false;
             }
             if (c.contains("eq_var")) {
                 const auto it = vars_.find(c["eq_var"].get<std::string>());
-                if (it == vars_.end() || it->second != v) { bad("== saved " + c["eq_var"].dump() + (it == vars_.end() ? " (unset)" : " " + it->second.dump())); return; }
+                if (it == vars_.end() || it->second != v) { bad("== saved " + c["eq_var"].dump() + (it == vars_.end() ? " (unset)" : " " + it->second.dump())); return false; }
             }
             if (c.contains("ne_var")) {
                 const auto it = vars_.find(c["ne_var"].get<std::string>());
-                if (it != vars_.end() && it->second == v) { bad("!= saved " + c["ne_var"].dump()); return; }
+                if (it != vars_.end() && it->second == v) { bad("!= saved " + c["ne_var"].dump()); return false; }
             }
         }
-        std::printf("UI_OK expectations (%zu)\n", checks.size());
-        next();
+        return true;
     }
 };
 

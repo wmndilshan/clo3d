@@ -1,5 +1,7 @@
 # Phase 14 implementation report: document integrity, async job safety and workflow reliability (2026-12-06)
 
+> **Updated 2026-12-23.** Sections 1–10 describe the first pass (2026-12-06). A second pass re-audited it on the current code, corrected some of its claims and closed further data-loss paths: see **section 11**, which takes precedence.
+
 Architecture: [`OUTFIT_DOCUMENT_ARCHITECTURE.md`](OUTFIT_DOCUMENT_ARCHITECTURE.md), section I. This report records what was found, what was changed, how it was verified and what was not verified.
 
 Evidence words used here:
@@ -200,7 +202,7 @@ Not changed:
 - Cancel joins the worker on the UI thread. Measured at 21 ms here (6.6 ms request-to-stop). It could be longer for large outfits mid-chunk; it is bounded by `outfit::assemble`'s cancel checks.
 - A rename-only edit during a build installs the result. Any construction edit discards it, and the user must click Build & Fit again. This is intended; the stale count is visible to tests.
 - The exact trigger of the Phase 13 full-run failure is suspected, not established (section 2.1).
-- No window-close guard: closing the application with unsaved changes still exits without asking. **Not implemented.**
+- No window-close guard: closing the application with unsaved changes still exits without asking. **Implemented in the second pass** (section 11).
 - The undo stack holds full document copies (unchanged from Phase 13).
 - UI driver: a click on the Pattern panel's Undo button after a side-column scroll lands at the stale position (section 6). Cause not established; the texture script avoids that step. Undo itself is covered headlessly.
 - A failing background *fit* could not be induced deterministically (scenario 7): **not reproduced**.
@@ -219,3 +221,71 @@ Not changed:
 - Line endings preserved: `main.cpp` and `AppShell.cpp` are CRLF throughout (CR count equals line count); the other edited sources are LF.
 - External worktrees were not modified. `D:\clo3d-accessories-worktree` and `D:\clo3d-footwear-worktree` were checked read-only; `D:\clo3d-footwear-integ3` is not a Git worktree at its root and was not touched.
 - Phase 11–13 evidence directories (`D:\clo3d-p11` … `D:\clo3d-p13`) were left in place. The Phase 14 evidence is in `D:\clo3d-p14`.
+
+## 11. Second pass (2026-12-23)
+
+### 11.1 Starting point
+
+- Branch `main`, HEAD `8dc35d5` (it contains the first pass). 44 status entries, nothing staged: an uncommitted desktop UI redesign (`AppShellStudio.cpp`, `StudioUI.h`, `AppShell.*`, `main.cpp`), agent / API changes and images. Saved in `D:\clo3d-p14\baseline\` before editing.
+- **The evidence directories cited in sections 1–10 (`D:\clo3d-p11` … `D:\clo3d-p14`) no longer existed**, nor did the external worktree directories. The earlier logs, the Phase 13 binary and the repro runs could not be re-checked. `D:\clo3d-p14` now holds only second-pass files.
+- The first pass had been tested before the UI redesign, so everything was built again (new tree `D:\clo3d-p14\build`) and measured again.
+
+### 11.2 Corrections to the first pass
+
+| Earlier claim | Finding |
+|---|---|
+| Every replacement path is guarded (window close listed as open) | Four more paths could lose work: see 11.3 |
+| The agent cannot bypass the safeguards (section 3) | **Wrong for the agent's own session document:** create / open replaced it with unsaved changes *and* cleared its undo history |
+| Every save keeps the overwritten file (section 2.2) | Only in the engine CLI, and not when `rev-N.json` already held different content. The desktop kept nothing |
+| 2D texture preview: test passed | The test read state only. **The drawn preview was wrong:** one texture repeat, with its border smeared over the rest of the piece |
+| A failing background build could not be induced | Now injected at two points. Before, an exception on the worker ended the application |
+
+The Phase 13 root cause (section 2.1) was not re-investigated. The exact trigger of the original full-run failure is still **suspected, not established**.
+
+### 11.3 Defects fixed
+
+| Defect | Cause | Fix | Test |
+|---|---|---|---|
+| Closing with unsaved changes exited silently (File > Exit, palette, Alt+F4, title bar) | each only set GLFW's close flag, which ended the main loop | the flag is a request handled by the same guard as New / Open | scenario 11; `desktop_close_unsaved_ui`, `desktop_close_clean_ui` |
+| Saving could overwrite another project without a copy; the "Save to" default was the last opened path | no check of what was on disk | previous content kept in `<path>.history/` when it is not what the session last read or wrote; free default name | scenario 12; `test_document_lifecycle` 2b |
+| CLI save lost a state when `rev-N.json` was already taken | existence check only | shared `keepOverwrittenFile` compares content | `test_document_lifecycle` 2b |
+| An exception during a background build ended the application | not caught on the worker | job fails with `BUILD_EXCEPTION` | scenario 10 |
+| Loading a saree outfit changed state before the answer and reported "Loaded" when refused; a discarded document was asked about again | not routed through the guard; early return skipped the document reset | guarded; reset on every path | scenario 13 |
+| Agent / API create and open discarded unsaved session documents | no check | `UNSAVED_CHANGES`; discard needs `discard_unsaved` and approval | `test_document_lifecycle_agent.py` |
+| Agent / API: an edit during a save was marked saved; an older result could overwrite a newer document | state read before an awaited engine call | versioned store, `DOCUMENT_CHANGED` | same file (calls held at a known point) |
+| 2D texture preview did not repeat | the Dear ImGui OpenGL backend's clamp sampler overrides the texture's `GL_REPEAT` (**root cause established**) | sampler unbound for these triangles | pixel check in `desktop_texture_preview_ui` |
+
+Scenario 12 also failed on the first version of the save fix (the "known file" record survived a document replacement); that was corrected before the final runs.
+
+### 11.4 2D texture preview, verified by image
+
+Captures in `images/phase14/`: `texture_preview_2d_before_fix.png`, `texture_preview_2d.png`, `texture_preview_2d_scale_rotation.png` (0.05 m, 30°), `texture_preview_2d_missing.png`. By eye, 2D and 3D show the same stripe direction and density. Light / dark changes along one row of the piece: 8 before, 42 after; the test requires at least 16.
+
+### 11.5 Validation (final code)
+
+| Run | Result |
+|---|---|
+| `ctest -E test_backend_client_live_server --timeout 6000 -j 4` | rc 8, 7,774 s. 139 registered, 138 run, **137 passed, 1 failed**, 1 excluded (the disabled live-server test), 0 timeouts |
+| `python -m pytest python/tests tests -q` (`CLO3D_LLM_MODE=mock`, new engine and desktop binaries) | rc 0, **506 passed, 0 failed, 0 skipped**, 870 s (499 + 7 new) |
+| Stress in `test_desktop_document_lifecycle` | seeds 1405 and 20261206, 400 steps each: 111 replacement requests refused, 8 replacements by an explicit answer, no data loss |
+
+- The failure is `test_boxer_briefs_motion_cloth`: `boxer_briefs_failures=11`, fingerprint `40462b5dfd4e413a`. Its stretch p95 in all 11 clips equals the production row (8 / 8) of `COLLISION_OFFSET_AND_SURFACE_CLEARANCE_VALIDATION.md` to the four digits given there.
+- `desktop_outfit_builder_ui` (the Phase 13 failure) passed in both runs, 115 / 115 steps.
+- **Phase 13 metric comparison: not done.** The Phase 13 and first-pass logs are gone. Instead: the only engine files changed are `DocumentLifecycle.h`, `OutfitBuildJob.h` (a `try` around the same call) and `engine_cli.cpp` (save path); no solver, collision, pattern, material or threshold file changed, and every registered gate gives the expected result. The metrics of this run are in `D:\clo3d-p14\logs\full_LastTest.log` for the next comparison.
+
+| Operation (full run, `-j 4`) | Time |
+|---|---|
+| undo / redo, render-only | 0.31 / 0.20 ms |
+| undo / redo, construction (starts a background rebuild) | 28.6 / 21.0 ms |
+| save | 11.9 ms (up to 309 ms seen while a build was running) |
+| cancel request to stopped | 26.2 ms |
+| Discard and replace during a build | 29.3 ms |
+
+Open duration, UI frame times during builds and per-command-category latencies were **not measured** separately.
+
+### 11.6 Remaining limitations
+
+- Windows sign-out / shutdown and a killed process or crash are not guarded; there is no autosave.
+- Saree outfit, school uniform, footwear and accessory settings are not part of a garment document: they have no unsaved-changes state, so closing does not ask about them.
+- The Pattern panel's Undo button after a column scroll (section 6) was not investigated further.
+- The question window is not modal. If another dialog is open when the window is closed, that dialog must be closed before the question can be answered.

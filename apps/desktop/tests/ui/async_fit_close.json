@@ -1,0 +1,9 @@
+{
+  "name": "Closing the application during a fit (phase 16): asks only about unsaved work, then ends with the worker",
+  "steps": [
+    {"wait_until": [{"ptr": "/fit_job/state", "eq": "running"}, {"ptr": "/fit_job/step", "ge": 3}]},
+    {"expect": [{"ptr": "/doc/dirty", "eq": false}, {"ptr": "/worn/has", "eq": false}]},
+    {"close_window": true},
+    {"expect_exit": true}
+  ]
+}

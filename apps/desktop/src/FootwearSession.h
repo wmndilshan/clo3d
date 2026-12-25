@@ -38,12 +38,13 @@ public:
         display_.showRight = def.showRight;
         if (!body_) return;
         if (!def.hasRigid() && !def.hasSock()) {
-            job_.cancel(); if (job_.state() != FootwearBuildJob::State::Idle) job_.acknowledge();
+            job_.cancel(); if (job_.pending()) job_.acknowledge();
             build_ = FootwearBuild{};
             build_.definition = def;
             simulating_ = false;
             sockReady_ = false;
             pendingClear_ = true;
+            ++contactRevision_;
             surfacesValid_ = false;
             if (garmentContact_) { garmentContact_->surfaces = {nullptr, nullptr}; garmentContact_->extraOutside = nullptr; }
             status_ = "No footwear";
@@ -55,6 +56,7 @@ public:
     void select(FootwearKind kind, SockStyle sock) { apply(FootwearDefinition::make(kind, sock)); }
     void cancelBuild() { job_.requestCancel(); }
     bool busy() const { return job_.busy(); }
+    void setJobTestHook(FootwearBuildJob::TestHook hook) { job_.setTestHook(std::move(hook)); }
     float progress() const { return job_.progress(); }
     std::string phase() const { return job_.phase(); }
     const std::string& status() const { return status_; }
@@ -86,6 +88,7 @@ public:
 
     // ---- per frame ---------------------------------------------------------------------------------------------------
     void advance(float dt, MotionController& motion, const GarmentMesh& body) {
+        job_.collect();
         poll(motion, body);
         const auto t0 = std::chrono::steady_clock::now();
         poseFootwear(motion);
@@ -110,12 +113,45 @@ public:
     // removes this one, so the session checks every frame. Without footwear the hook does nothing at all.
     void attachGarment(XPBDClothSolver& solver, MotionController& motion) {
         if (!collideGarments_ || !garmentContact_) return;
-        const bool anything = garmentContact_->surfaces[0] != nullptr || garmentContact_->extraOutside != nullptr;
-        if (!anything || FootwearClothContact::installed(solver)) return;
+        if (!contactForGarments() || FootwearClothContact::installed(solver)) return;
         garmentContact_->refresh = [this, &motion]() { refreshSurfaces(motion); };
         FootwearClothContact::install(solver, garmentContact_);
     }
     bool& collideGarments() { return collideGarments_; }
+    // For a garment fit on a worker (SimulationSession::setFitContact): the same contact on copies of the shoes and the sock, posed as the avatar in
+    // `fitting`. Nothing in it refers to this session. Empty without footwear in contact.
+    std::function<void(XPBDClothSolver&)> fitContact(const MotionController& fitting) const {
+        if (!contactForGarments()) return {};
+        struct Snapshot {
+            FootwearAssembly assembly;
+            std::array<FootwearContactSurfaces, 2> surfaces;
+            DeformableBodyCollider sock;
+            FootwearClothContact::State state;
+        };
+        auto s = std::make_shared<Snapshot>();
+        s->state.thickness = garmentContact_->thickness;
+        s->state.friction = garmentContact_->friction;
+        s->state.nearMargin = garmentContact_->nearMargin;
+        if (garmentContact_->surfaces[0]) {
+            s->assembly = build_.assembly;
+            poseAssembly(s->assembly, fitting);
+            for (FootSide side : kFootSides) {
+                const size_t i = static_cast<size_t>(side);
+                s->surfaces[i].build(s->assembly.foot(side));
+                s->surfaces[i].update(s->assembly.foot(side));
+                s->surfaces[i].snap();
+                s->state.surfaces[i] = &s->surfaces[i];
+            }
+        }
+        if (garmentContact_->extraOutside) {
+            s->sock = *sockSurface_;   // in the pose the live contact has it in
+            s->state.extraOutside = &s->sock;
+        }
+        return [s](XPBDClothSolver& solver) { FootwearClothContact::install(solver, std::shared_ptr<FootwearClothContact::State>(s, &s->state)); };
+    }
+    // Changes whenever fitContact() would return something else for the same pose.
+    uint64_t contactRevision() const { return contactForGarments() ? contactRevision_ : 0; }
+    size_t jobWorkers() const { return job_.workers(); }
     const FootwearContactStats* garmentContactStats() const { return garmentContact_ ? &garmentContact_->stats : nullptr; }
 
     FootwearDrawState drawState() const {
@@ -176,6 +212,7 @@ public:
     }
 
 private:
+    bool contactForGarments() const { return collideGarments_ && garmentContact_ && (garmentContact_->surfaces[0] != nullptr || garmentContact_->extraOutside != nullptr); }
     void poll(MotionController& motion, const GarmentMesh& body) {
         if (pendingClear_) { motion.clearJointOverlay(); pendingClear_ = false; }
         using S = FootwearBuildJob::State;
@@ -239,17 +276,20 @@ private:
         const uint64_t rev = motion.poseRevision();
         if (rev == posedRevision_) return;
         posedRevision_ = rev;
-        const FootwearPoseAdaptation& a = build_.assembly.adaptation;
+        poseAssembly(build_.assembly, motion);
+    }
+    void poseAssembly(FootwearAssembly& assembly, const MotionController& motion) const {
+        const FootwearPoseAdaptation& a = assembly.adaptation;
         if (a.active && !build_.definition.poseFoot) {
             // The mismatch view: the avatar's foot stays flat, the shoe keeps the shape it was built with.
             const SkeletonPose composed = a.compose(motion.currentPose());
             PoseEvaluation e;
             evaluatePose(motion.rig().restJoints, composed, e);
-            build_.assembly.pose(e, composed, motion.rig());
+            assembly.pose(e, composed, motion.rig());
         } else if (motion.poseCorrectives()) {
-            build_.assembly.pose(motion.evaluation(), motion.currentPose(), motion.rig());
+            assembly.pose(motion.evaluation(), motion.currentPose(), motion.rig());
         } else {
-            build_.assembly.pose(motion.evaluation());
+            assembly.pose(motion.evaluation());
         }
     }
 
@@ -261,6 +301,7 @@ private:
     }
 
     void rebuildContact(MotionController& motion) {
+        ++contactRevision_;
         surfacesValid_ = false;
         if (!garmentContact_) garmentContact_ = std::make_shared<FootwearClothContact::State>();
         garmentContact_->surfaces = {nullptr, nullptr};
@@ -371,6 +412,7 @@ private:
     std::shared_ptr<FootwearClothContact::State> garmentContact_, sockContact_;
     std::unique_ptr<DeformableBodyCollider> sockSurface_;
     uint64_t posedRevision_ = UINT64_MAX;
+    uint64_t contactRevision_ = 0;
 };
 
 } // namespace clo3d::ui

@@ -171,7 +171,9 @@ inline bool resolveSettings(Plan& p, const doc::GarmentDocument& outfit) {
         if (s.armSideMode != 0) return unsupported("the arm-side rule");
         if (s.bodyExteriorHull) return unsupported("the exterior body hull");
         if (!s.tetherLayers.empty()) return unsupported("long-range tethers");
-        if (!s.bodyTriangleGroups.empty()) return unsupported("triangle body-contact groups");
+        // The outfit's own surface-contact setting (one group, every body region, every particle) is merged; other groups are not.
+        for (const auto& grp : s.bodyTriangleGroups)
+            if (grp.regions.size() != static_cast<size_t>(kSmplJointCount)) return unsupported("triangle body-contact groups");
         if (s.kinematicFollowersInContacts || !part.garment.sewn.clothAttachments.empty()) return unsupported("kinematic cloth attachments");
         if (s.layerSplit != 0) return unsupported("the legacy face layer split");
         auto conflict = [&](const char* field, double x, double y) {
@@ -218,7 +220,7 @@ inline bool resolveSettings(Plan& p, const doc::GarmentDocument& outfit) {
             in["integration_differs_from_own"] = true;
         }
         if (s.bodyFrictionSubstepReference != g.bodyFrictionSubstepReference) in["friction_reference_differs_from_own"] = true;
-        if (s.collision.enabled())
+        if (!s.collision.layerPairs.empty() || (!s.collision.selfLayers.empty() && !s.collision.weldSeams))   // a document's selfCollision is kept
             p.warnings.push_back("garment " + part.instanceId + ": its internal layer / self collision is replaced by the outfit's layer pairs in combined stages");
         part.settings["in_outfit"] = in;
     }
@@ -374,6 +376,7 @@ inline void append(SewnGarment& s, const SewnGarment& g) {
     const uint32_t seamBase = static_cast<uint32_t>(s.seamsBuilt);
     for (const SewingPair& sp : g.sewing) s.sewing.push_back({base + sp.a, base + sp.b, seamBase + sp.seam});
     s.seamsBuilt += g.seamsBuilt;
+    for (const auto& e : g.gathered) s.gathered.push_back({base + e.a, base + e.b, e.length});
     for (const auto& [key, verts] : g.edgeVertices) {
         std::vector<uint32_t> v;
         for (uint32_t i : verts) v.push_back(base + i);
@@ -432,15 +435,40 @@ inline void stageSettings(std::vector<InstancePart>& parts, size_t last, AvatarG
     combined.sim.iterations = solver.iterations;
     combined.sim.bodyFrictionSubstepReference = solver.bodyFrictionSubstepReference;
     combined.sim.collision.selfLayers.clear();
+    combined.sim.collision.weldSeams = false;
     combined.sim.materials.clear();
     combined.sim.panelGrainDirUV.clear();
     combined.sim.particleFriction.clear();
     combined.sim.particleSeamPasses.clear();
+    // Seam bending per seam and the kind of body friction per particle: each garment keeps its own.
+    combined.sim.seamBendingBySeam.clear();
+    combined.sim.particleCoulomb.clear();
+    combined.sim.seamBending = 0.0f;
+    combined.sim.coulombFriction = false;
+    {
+        bool bends = false, coulomb = false;
+        for (size_t k = 0; k <= last; ++k) { bends = bends || parts[k].garment.sim.seamBending > 0.0f; coulomb = coulomb || parts[k].garment.sim.coulombFriction; }
+        for (size_t k = 0; k <= last; ++k) {
+            const AvatarGarment& g = parts[k].garment;
+            if (bends) combined.sim.seamBendingBySeam.insert(combined.sim.seamBendingBySeam.end(), g.sewn.seamsBuilt, g.sim.seamBending);
+            if (coulomb) combined.sim.particleCoulomb.insert(combined.sim.particleCoulomb.end(), g.sewn.flatMesh.vertices.size(), g.sim.coulombFriction ? uint8_t{1} : uint8_t{0});
+        }
+    }
     combined.sewn.triangleMaterial.clear();
     combined.sewn.vertexLayer.clear();
     combined.sim.collision.layerPairs.clear();
     combined.sim.layerSplit = 0;
     combined.fit.bandEdges.clear();
+    combined.sim.bodyTriangleGroups.clear();
+    for (size_t k = 0; k <= last; ++k)
+        for (const auto& grp : parts[k].garment.sim.bodyTriangleGroups) {
+            if (combined.sim.bodyTriangleGroups.empty()) {
+                combined.sim.bodyTriangleGroups.push_back(grp);
+                combined.sim.bodyTriangleGroups[0].cloth.assign(parts[last].vertexEnd, 0);
+            }
+            std::fill(combined.sim.bodyTriangleGroups[0].cloth.begin() + static_cast<std::ptrdiff_t>(parts[k].vertexBegin),
+                      combined.sim.bodyTriangleGroups[0].cloth.begin() + static_cast<std::ptrdiff_t>(parts[k].vertexEnd), uint8_t{1});
+        }
     bool anyGrain = false;
     int maxPasses = 0;
     for (size_t k = 0; k <= last; ++k) {
@@ -466,6 +494,11 @@ inline void stageSettings(std::vector<InstancePart>& parts, size_t last, AvatarG
         }
         const size_t nv = part.vertexEnd - part.vertexBegin;
         combined.sewn.vertexLayer.insert(combined.sewn.vertexLayer.end(), nv, part.collisionLayer);
+        // A garment built with self-collision keeps it in the outfit, on its own layer.
+        if (!g.sim.collision.selfLayers.empty() && g.sim.collision.weldSeams) {
+            combined.sim.collision.selfLayers.push_back(part.collisionLayer);
+            combined.sim.collision.weldSeams = true;
+        }
         // Per particle only where the garments differ (empty = the scalar for every particle: the unchanged path).
         if (frictionDiffers) combined.sim.particleFriction.insert(combined.sim.particleFriction.end(), nv, g.sim.friction);
         if (passesDiffer) combined.sim.particleSeamPasses.insert(combined.sim.particleSeamPasses.end(), nv, static_cast<uint8_t>(g.sim.postCollisionSeamPasses));
@@ -477,6 +510,8 @@ inline void stageSettings(std::vector<InstancePart>& parts, size_t last, AvatarG
         }
         for (size_t j = 0; j < k; ++j) combined.sim.collision.layerPairs.push_back({parts[j].collisionLayer, part.collisionLayer, 0.006f});
         for (const std::string& b : g.fit.bandEdges) combined.fit.bandEdges.push_back(part.instanceId + ":" + b);
+        combined.fit.bandSewnTogether = combined.fit.bandSewnTogether || g.fit.bandSewnTogether;
+        combined.fit.bandEvenTension = combined.fit.bandEvenTension || g.fit.bandEvenTension;
     }
     if (frictionDiffers) addNote(notes, "body friction kept per garment (per particle: each garment's fabric value)");
     if (passesDiffer) addNote(notes, "post-collision seam passes kept per garment (each garment's own seams)");
@@ -542,7 +577,8 @@ inline Result assemble(Plan plan, DeformableBodyCollider& collider, const Progre
     }
     detail::stageSettings(parts, parts.size() - 1, combined, plan.solver, plan.fitPoseClip, r.notes);
     combined.sewn.name = "Outfit";
-    combined.details = GarmentDetails{};   // render-only details are per garment; not carried into the combined mesh
+    combined.details = GarmentDetails{};   // render-only details are per garment; only designed garments' are carried over
+    for (const auto& part : parts) if (part.garment.details.keepInOutfit) combined.details.append(part.garment.details, static_cast<uint32_t>(part.vertexBegin));
     r.garment = std::move(combined);
     r.parts = std::move(parts);
     r.ok = true;
