@@ -45,9 +45,10 @@ def _ws() -> Workspace:
 
 
 async def _turn(engine, jm, steps, approved=False, sid="mixed_sess") -> Dict[str, Any]:
+    # Each script stands for its own request: an approval with the same words applies the plan that was shown, not a new one.
     agent = LangGraphAgent(workspace=_ws(), llm_provider=Scripted(steps), engine_client=engine, job_manager=jm, max_retries=0)
     out = await agent.run({"request_id": f"req_{sid}_{time.time_ns()}", "session_id": sid, "user_id": "designer", "workspace_id": "ws_mixed",
-                           "approved": approved, "user_prompt": "outfit", "scene_revision": 1, "scene_snapshot": {}})
+                           "approved": approved, "user_prompt": f"outfit: {json.dumps(steps)}", "scene_revision": 1, "scene_snapshot": {}})
     return out["tool_results"][0]
 
 

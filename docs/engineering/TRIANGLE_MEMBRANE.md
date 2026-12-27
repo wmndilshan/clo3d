@@ -1,4 +1,4 @@
-# Stretch and shear along the threads (phase 20, 2026-12-27)
+# Stretch and shear along the threads (phases 20 and 21, 2026-12-27)
 
 Code: [XPBDMembrane.h](../../cpp/physics/XPBDMembrane.h), used by [XPBDClothSolver.h](../../cpp/physics/XPBDClothSolver.h) and [GarmentSimulation.h](../../cpp/fitting/GarmentSimulation.h). Test: [test_xpbd_membrane.cpp](../../cpp/physics/tests/test_xpbd_membrane.cpp).
 
@@ -9,6 +9,8 @@ Code: [XPBDMembrane.h](../../cpp/physics/XPBDMembrane.h), used by [XPBDClothSolv
 - A fabric's shear stiffness now has its full effect. With the springs, a fabric asked for 60 N/m shear behaves like one with 15 N/m.
 - It does not make the designed garments fit or move better. Stretch is a little higher almost everywhere, and **slim trousers fail the squat (24.1 % of 20 %; 18.8 % with springs)**.
 - Use it when a fabric has a measured shear value. None of the fabrics that ship has one.
+
+**Status: experimental.** A sound basis for warp, weft and shear as separate properties, but no evidence that it makes any garment more realistic.
 
 ## The problem
 
@@ -37,6 +39,30 @@ The idea is from Baraff and Witkin (1998) and the orthotropic membrane of Fashio
 | Cuffed top | 3.9 / 4.0 % | 8.7 / 9.0 % | 8.7 / 10.8 % | 257 / 274 ms |
 
 Stretch is still measured along the mesh edges, so that both columns mean the same. Seams stay closed in every run.
+
+## Why slim trousers fail the squat (phase 21)
+
+One run each, the same start for all rows:
+
+| Slim trousers, Squat | Edges p95 | Along the warp | Along the weft | Limit (20 %) |
+|---|---:|---:|---:|---|
+| Springs | 18.8 % | 19.8 % | 18.6 % | pass |
+| Threads | 24.1 % | 31.8 % | 18.4 % | fail |
+| Threads, twice the iterations | 23.9 % | 30.1 % | 19.0 % | fail |
+| Threads, four times the iterations | 26.4 % | 28.8 % | 23.6 % | fail |
+| Threads, shear stiffness 0.5 of stretch instead of 0.25 | 23.9 % | 30.5 % | 19.3 % | fail |
+| Threads, shear stiffness equal to stretch | 22.4 % | 26.7 % | 18.8 % | fail |
+
+- **Not a solver that has not finished:** more iterations do not help.
+- **Not mainly the guessed shear:** even four times the guess fails.
+- The extra stretch is along the warp. The likely reason is that diagonal springs also resist warp stretch, which the fabric was never given. That is an interpretation, not a measurement.
+- So the trousers pass with springs partly because of stiffness nobody asked for. Whether real denim behaves like either is unknown.
+
+## What is needed before production use
+
+1. Measured warp, weft **and shear** stiffness for the fabrics in use, preferably as curves: at 20 to 30 % stretch one number per direction is not enough. Curves are not supported here yet.
+2. One real garment of such a fabric, measured on a body in the same pose, compared with both models.
+3. Repeated runs as for the crossing guard. The tables here are single runs.
 
 ## Limits
 

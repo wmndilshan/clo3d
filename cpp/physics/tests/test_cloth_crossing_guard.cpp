@@ -95,6 +95,30 @@ void body() {
     for (int k = 0; k < 3; ++k) CLO3D_CHECK(P[k].z < -0.005f && glm::length(P[k] - prev[k]) < 1e-6f);
 }
 
+// Cloth between the body and cloth the body pushes: it may be crossed, but the guard never puts it into the body.
+void neverIntoTheBody() {
+    std::vector<Vec3> P = kAbove, prev = kAbove;
+    for (int k = 3; k < 6; ++k) P[k].z -= 0.008f;
+    auto g = guard(kTwo, kLayers);
+    g.findTangles(kAbove);
+    g.apply(kAbove, P, prev, std::vector<float>(6, 1.0f), [](size_t i, const Vec3& x) { return i >= 3 || x.z < -0.001f; });
+    for (int k = 0; k < 3; ++k) CLO3D_CHECK(P[k].z >= -0.001f);
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    size_t yielded = 0;
+    for (int trial = 0; trial < 2000; ++trial) {
+        std::vector<Vec3> end = kAbove;
+        for (Vec3& x : end) x += 0.012f * Vec3(u(rng), u(rng), u(rng));
+        const auto inside = [](size_t, const Vec3& x) { return x.z < -0.002f; };
+        P = end; prev = kAbove;
+        auto h = guard(kTwo, kLayers);
+        h.findTangles(kAbove);
+        yielded += h.apply(kAbove, P, prev, std::vector<float>(6, 1.0f), inside).yielded;
+        for (size_t i = 0; i < 6; ++i) CLO3D_CHECK(!inside(i, P[i]) || P[i] == end[i]);   // inside only where the solver itself put it
+    }
+    CLO3D_CHECK(yielded > 0);
+}
+
 void sewn() {
     // The falling triangle is sewn to a second one beside the large one: the free one follows at the stitch.
     std::vector<Vec3> X = kAbove;
@@ -169,7 +193,7 @@ void sheets() {
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    stops(); together(); held(); body(); sewn(); untangles(); sheets();
+    stops(); together(); held(); body(); neverIntoTheBody(); sewn(); untangles(); sheets();
     std::printf("test_cloth_crossing_guard passed\n");
     return 0;
 }

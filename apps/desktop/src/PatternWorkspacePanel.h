@@ -185,7 +185,7 @@ private:
         const bool stale = s.patternBuildStale();
         if (ImGui::Button(stale ? "Build & Fit (3D out of date)" : "Build & Fit")) { std::string m; s.buildPatternNow(m); status = m; }
         if (stale) ImGui::PopStyleColor();
-        garmentWorkBar(s);
+        steadyGarmentWorkBar(s);
         if (ImGui::CollapsingHeader("Fit check", ImGuiTreeNodeFlags_DefaultOpen)) {
             const std::string clicked = fitFindings(s);
             if (!clicked.empty()) for (const auto& q : d.pattern.pieces) if (q.name == clicked) { selPiece_ = q.id; selEdge_ = selVertex_ = 0; }

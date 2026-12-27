@@ -109,6 +109,7 @@ All are sewn from real pattern pieces except the legacy shell, the saree and the
 - Every garment is fitted on a worker with the unchanged CPU solver; the avatar keeps its garment until the new one is fitted; real progress, cancel, stale results discarded (Phase 16, `ASYNC_FINAL_FIT.md`).
 - New garments from a form or a sentence (tops, dresses, skirts, trousers, one-piece) as ordinary editable patterns; a fit check that names each problem and its place; the assistant proposes and refits improvements (Phase 17, `GARMENT_COMPOSER.md`, `GARMENT_INSPECTION.md`).
 - Constructed garments: darts, gathers, bands, collars, facings and zips; pressed seams and contact friction for designer garments (Phase 18, `GARMENT_COMPOSER.md`).
+- Garments that move on the body: one-point seams, friction against tension, waists that slide and tilt, slim legs, outer garments that keep clear of inner edges; laboratory records per fabric with the source of every value; the assistant changes designs through `change_garment` (Phase 19, `GARMENT_COMPOSER.md`, `FABRIC_MEASUREMENTS.md`).
 - Two opt-in solver settings, off everywhere: garments kept from passing through each other (`crossingGuard`, `CLOTH_CROSSING_GUARD.md`) and stretch along the threads (`threadStretch`, `TRIANGLE_MEMBRANE.md`). Ideas from NeDO / Newton and FashionCraft, implemented independently (Phase 20).
 - Studio rendering: shadows, smooth cloth, thread relief, stretch colours; separate from the simulation (Phase 17, `STUDIO_RENDERING.md`).
 - Scripted desktop UI tests (`clo3d_desktop --ui-script`, Dear ImGui test-engine hooks; `desktop_outfit_builder_ui`).
@@ -153,8 +154,9 @@ Source: `GENERALIZED_DRAPING_VALIDATION.md`.
 - **Clip discontinuities:** single-frame pose jumps of up to 108 mm (Dance step) and 64 mm (Pose point).
 
 **Performance and desktop**
-- **Designer garments (Phase 18):** front bodices stretch 10 to 14 % lengthwise over the chest; slim trousers exceed the motion limit in a squat (about 28 %); a held waist does not ride down; a waistband shows through a close tee.
-- **Phase 20 settings:** `crossingGuard` left more crossings than without it in two of six outfit movements; with `threadStretch` slim trousers fail the squat (24.1 %). Neither was tested on the registered garments.
+- **Designer garments (Phase 19):** a cuffed top over slim trousers exceeds the motion limit (28 to 29 %); slim trousers exceed it in a squat on one of five body shapes (20.4 %) and depend on an estimated waist grip; garments worn over each other cross for moments in deep bends; a waist that slid down does not climb back.
+- **Phase 20 settings (measured again in phase 21, `PHASE_21_IMPLEMENTATION_REPORT.md`):** `crossingGuard` lowers crossings between garments by about 39 % over designed outfits (range 17 to 55 %) and costs 33 to 85 ms per frame, but does not rescue thick layers and has no clear effect on the saree. With `threadStretch` slim trousers fail the squat (24.1 %); experimental until there are measured shear values.
+- **Saree blouse:** a seam can open for a moment by 16 to 32 mm (limit 15 mm) when the start differs by 0.01 mm: 3 of 22 runs with production settings. The arm pushes one point of a stitch and leaves the other; `joinedSeams` prevents that for designed garments, the saree does not use it. The regression test uses one start and does not show it.
 - **Step time:** the saree outfit settles on a worker since Phase 16; its motion simulation is on the main thread. Accurate steps cost about 370–550 ms per frame for the saree outfits and about 270 ms for legacy.
 - **GPU path:** no GPU deforming-body collision; the GPU solver is used for the legacy shell only.
 

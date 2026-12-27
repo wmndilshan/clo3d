@@ -20,6 +20,10 @@
 //     forbid the way back.
 #include "ClothTriangleCollision.h"
 #include <glm/glm.hpp>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#define CLO3D_BOX_SSE2 1
+#endif
 
 namespace clo3d {
 
@@ -37,6 +41,103 @@ struct ClothCrossingGuardStats {
         pairs += o.pairs; shortened += o.shortened; yielded += o.yielded; pushed += o.pushed; standing += o.standing; tangled = o.tangled;
         unguarded += o.unguarded; unresolved += o.unresolved; milliseconds += o.milliseconds;
     }
+};
+
+// An axis-aligned box. The upper corner is kept negated, so that both corners grow with a minimum and one comparison of four
+// numbers does each half of the test.
+struct alignas(16) ClothBox {
+    std::array<float, 4> low{1e30f, 1e30f, 1e30f, 0.0f}, high{1e30f, 1e30f, 1e30f, 0.0f};   // empty: meets nothing
+    static ClothBox of(const Vec3& lo, const Vec3& hi) { return {{lo.x, lo.y, lo.z, 0.0f}, {-hi.x, -hi.y, -hi.z, 0.0f}}; }
+#ifdef CLO3D_BOX_SSE2
+    ClothBox joined(const ClothBox& o) const {
+        ClothBox r;
+        _mm_store_ps(r.low.data(), _mm_min_ps(_mm_load_ps(low.data()), _mm_load_ps(o.low.data())));
+        _mm_store_ps(r.high.data(), _mm_min_ps(_mm_load_ps(high.data()), _mm_load_ps(o.high.data())));
+        return r;
+    }
+    bool meets(const ClothBox& o) const {   // low <= o's upper corner and o.low <= the upper corner
+        const __m128 zero = _mm_setzero_ps();
+        const __m128 a = _mm_cmple_ps(_mm_add_ps(_mm_load_ps(low.data()), _mm_load_ps(o.high.data())), zero);
+        const __m128 b = _mm_cmple_ps(_mm_add_ps(_mm_load_ps(o.low.data()), _mm_load_ps(high.data())), zero);
+        return _mm_movemask_ps(_mm_and_ps(a, b)) == 15;
+    }
+#else
+    ClothBox joined(const ClothBox& o) const {
+        ClothBox r;
+        for (int k = 0; k < 3; ++k) { r.low[k] = std::min(low[k], o.low[k]); r.high[k] = std::min(high[k], o.high[k]); }
+        return r;
+    }
+    bool meets(const ClothBox& o) const {
+        for (int k = 0; k < 3; ++k) if (!(low[k] + o.high[k] <= 0.0f && o.low[k] + high[k] <= 0.0f)) return false;
+        return true;
+    }
+#endif
+};
+
+// Pairs of triangles whose boxes meet, from a tree of boxes. Which triangles lie together changes little within a frame, so the
+// tree is built once per frame and only its boxes are renewed in every substep.
+class ClothTriangleTree {
+public:
+    void build(const std::vector<std::array<uint32_t, 3>>& tris, const std::vector<Vec3>& X) {
+        order_.resize(tris.size());
+        center_.resize(tris.size());
+        for (uint32_t t = 0; t < tris.size(); ++t) { order_[t] = t; center_[t] = X[tris[t][0]] + X[tris[t][1]] + X[tris[t][2]]; }
+        nodes_.clear();
+        if (!tris.empty()) split(0, static_cast<uint32_t>(tris.size()));
+    }
+    // One box per triangle; an empty one takes no part.
+    void refit(const std::vector<ClothBox>& box) {
+        for (size_t k = nodes_.size(); k-- > 0;) {
+            Node& n = nodes_[k];
+            if (n.count) {
+                n.box = box[order_[n.first]];
+                for (uint32_t j = 1; j < n.count; ++j) n.box = n.box.joined(box[order_[n.first + j]]);
+            } else n.box = nodes_[k + 1].box.joined(nodes_[n.first].box);
+        }
+    }
+    // Calls f(s, t) once for every two different triangles whose boxes meet.
+    template <class F> void pairs(const std::vector<ClothBox>& box, F&& f) {
+        if (nodes_.empty()) return;
+        auto leaf = [&](uint32_t s, uint32_t t) { if (box[s].meets(box[t])) f(s, t); };
+        stack_.assign(1, {0u, 0u});
+        while (!stack_.empty()) {
+            const auto [a, b] = stack_.back();
+            stack_.pop_back();
+            const Node &A = nodes_[a], &B = nodes_[b];
+            if (a == b) {
+                if (A.count) { for (uint32_t i = 0; i < A.count; ++i) for (uint32_t j = i + 1; j < A.count; ++j) leaf(order_[A.first + i], order_[A.first + j]); }
+                else { stack_.push_back({a + 1, a + 1}); stack_.push_back({A.first, A.first}); stack_.push_back({a + 1, A.first}); }
+                continue;
+            }
+            if (!A.box.meets(B.box)) continue;
+            if (A.count && B.count) { for (uint32_t i = 0; i < A.count; ++i) for (uint32_t j = 0; j < B.count; ++j) leaf(order_[A.first + i], order_[B.first + j]); }
+            else if (B.count || (!A.count && A.size >= B.size)) { stack_.push_back({a + 1, b}); stack_.push_back({A.first, b}); }
+            else { stack_.push_back({a, b + 1}); stack_.push_back({a, B.first}); }
+        }
+    }
+    bool ready() const { return !nodes_.empty(); }
+
+private:
+    struct Node { ClothBox box; uint32_t first = 0, count = 0, size = 0; };   // leaf: its triangles in order_; else the second child (the first follows it)
+    void split(uint32_t begin, uint32_t end) {
+        const size_t me = nodes_.size();
+        nodes_.push_back({ClothBox(), begin, end - begin, end - begin});
+        if (end - begin <= 4) return;
+        Vec3 a = center_[order_[begin]], b = a;
+        for (uint32_t k = begin; k < end; ++k) { a = glm::min(a, center_[order_[k]]); b = glm::max(b, center_[order_[k]]); }
+        const Vec3 d = b - a;
+        const int axis = d.x >= d.y && d.x >= d.z ? 0 : d.y >= d.z ? 1 : 2;
+        const uint32_t mid = begin + (end - begin) / 2;
+        std::nth_element(order_.begin() + begin, order_.begin() + mid, order_.begin() + end, [&](uint32_t s, uint32_t t) { return center_[s][axis] != center_[t][axis] ? center_[s][axis] < center_[t][axis] : s < t; });
+        nodes_[me].count = 0;
+        split(begin, mid);
+        nodes_[me].first = static_cast<uint32_t>(nodes_.size());
+        split(mid, end);
+    }
+    std::vector<uint32_t> order_;
+    std::vector<Vec3> center_;
+    std::vector<Node> nodes_;
+    std::vector<std::array<uint32_t, 2>> stack_;
 };
 
 class ClothCrossingGuard {
@@ -57,18 +158,24 @@ public:
         if (weld_.size() != n) { weld_.resize(n); for (uint32_t i = 0; i < n; ++i) weld_[i] = i; }
         self_.assign(256, 0);
         for (uint8_t l : selfLayers) self_[l] = 1;
-        std::vector<uint64_t> keys;
-        for (size_t t = 0; t + 2 < indices.size(); t += 3) {
-            tris_.push_back({indices[t], indices[t + 1], indices[t + 2]});
+        for (size_t t = 0; t + 2 < indices.size(); t += 3) tris_.push_back({indices[t], indices[t + 1], indices[t + 2]});
+        std::vector<uint8_t> owned(n, 0);
+        std::unordered_set<uint64_t> known;
+        for (const auto& tr : tris_) {
+            firstPoint_.push_back(static_cast<uint32_t>(points_.size()));
+            firstEdge_.push_back(static_cast<uint32_t>(edges_.size()));
             for (int k = 0; k < 3; ++k) {
-                uint32_t a = indices[t + k], b = indices[t + (k + 1) % 3];
+                uint32_t a = tr[k], b = tr[(k + 1) % 3];
+                if (!owned[a]) { owned[a] = 1; points_.push_back(a); }
                 if (a > b) std::swap(a, b);
-                keys.push_back((static_cast<uint64_t>(a) << 32) | b);
+                if (known.insert((static_cast<uint64_t>(a) << 32) | b).second) edges_.push_back({a, b});
             }
         }
-        std::sort(keys.begin(), keys.end());
-        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-        for (uint64_t k : keys) edges_.push_back({static_cast<uint32_t>(k >> 32), static_cast<uint32_t>(k & 0xffffffffu)});
+        firstPoint_.push_back(static_cast<uint32_t>(points_.size()));
+        firstEdge_.push_back(static_cast<uint32_t>(edges_.size()));
+        for (uint32_t i : points_) pointRoot_.push_back(weld_[i]);
+        for (const auto& e : edges_) edgeRoot_.push_back({weld_[e[0]], weld_[e[1]]});
+        for (const auto& t : tris_) triRoot_.push_back({weld_[t[0]], weld_[t[1]], weld_[t[2]]});
         std::map<uint32_t, std::vector<uint32_t>> groups;
         for (uint32_t i = 0; i < n; ++i) if (weld_[i] != i) { auto& g = groups[weld_[i]]; if (g.empty()) g.push_back(weld_[i]); g.push_back(i); }
         for (auto& [root, g] : groups) groups_.push_back(std::move(g));
@@ -81,24 +188,25 @@ public:
     void findTangles(const std::vector<Vec3>& X) {
         std::fill(tangled_.begin(), tangled_.end(), uint8_t{0});
         crossings_ = 0;
-        hash_.begin(kCell, tris_.size() * 4);
-        for (uint32_t t = 0; t < tris_.size(); ++t) { Vec3 lo, hi; box(tris_[t].data(), 3, X, X, lo, hi); hash_.insert(lo, hi, t); }
-        hash_.finish();
-        stamp_.assign(tris_.size(), UINT32_MAX);
-        for (uint32_t e = 0; e < edges_.size(); ++e) {
-            const auto& g = edges_[e];
-            Vec3 lo, hi;
-            box(g.data(), 2, X, X, lo, hi);
-            hash_.forEachCell(lo, hi, [&](uint32_t t) {
-                if (stamp_[t] == e) return;
-                stamp_[t] = e;
-                const auto& tr = tris_[t];
-                if (!guarded(g[0], tr[0]) || meets(g.data(), 2, tr.data(), 3) || !pierces(X, g, tr)) return;
+        const size_t nt = tris_.size();
+        triBox_.resize(nt);
+        for (size_t t = 0; t < nt; ++t) {
+            const auto& v = tris_[t];
+            triBox_[t] = ClothBox::of(glm::min(glm::min(X[v[0]], X[v[1]]), X[v[2]]), glm::max(glm::max(X[v[0]], X[v[1]]), X[v[2]]));
+        }
+        tree_.build(tris_, X);
+        tree_.refit(triBox_);
+        auto through = [&](uint32_t s, uint32_t t) {   // the edges of s through t
+            const auto& tr = tris_[t];
+            for (uint32_t k = firstEdge_[s]; k < firstEdge_[s + 1]; ++k) {
+                const auto& g = edges_[k];
+                if (meets(g.data(), 2, tr.data(), 3) || !pierces(X, g, tr)) continue;
                 ++crossings_;
                 for (uint32_t v : g) tangled_[v] = 1;
                 for (uint32_t v : tr) tangled_[v] = 1;
-            });
-        }
+            }
+        };
+        tree_.pairs(triBox_, [&](uint32_t s, uint32_t t) { if (guarded(tris_[s][0], tris_[t][0])) { through(s, t); through(t, s); } });
         for (const auto& g : groups_) {
             bool any = false;
             for (uint32_t i : g) any = any || tangled_[i];
@@ -129,26 +237,51 @@ public:
         move_.resize(n);
         factor_.assign(n, 1.0);
         for (size_t i = 0; i < n; ++i) move_[i] = D3(P[i]) - D3(start[i]);
-        gather(start, P, static_cast<float>(kGap));
+        room_.assign(n, static_cast<float>(kGap));
+        gather(start, P);
+        yielded_.clear();
         st.pairs = pairs_.size();
         for (uint8_t t : tangled_) st.tangled += t;
 
+        bool everywhere = false, settled = false;
+        auto startAgain = [&] {
+            factor_.assign(n, 1.0);
+            for (size_t i = 0; i < n; ++i) move_[i] = D3(P[i]) - D3(start[i]);
+            gather(start, P);
+            st.unguarded = 0;
+        };
         for (int round = 0;; ++round) {
             separate(start, st, round > 0);
+            if (round > 0 && !everywhere) {   // a push that travelled out of the area searched for it: look everywhere
+                for (size_t i = 0; i < n && !everywhere; ++i) everywhere = moved_[i] && room_[i] < kPushRoom;
+                if (everywhere) {
+                    room_.assign(n, kPushRoom);
+                    startAgain();
+                    separate(start, st, true);
+                }
+            }
             bool again = false;
             for (size_t i = 0; round < kYieldRounds && i < n; ++i)
-                if (factor_[i] < 1.0 && !fixed_[i] && inside(i, Vec3(D3(start[i]) + move_[i]))) { fixed_[i] = 1; ++st.yielded; again = true; }
-            if (!again) break;
+                if ((factor_[i] < 1.0 || moved_[i]) && !fixed_[i] && inside(i, Vec3(D3(start[i]) + move_[i]))) { fixed_[i] = 1; yielded_.push_back(static_cast<uint32_t>(i)); again = true; }
+            if (!again) { settled = round < kYieldRounds; break; }
             for (const auto& g : groups_) {
                 bool any = false;
                 for (uint32_t i : g) any = any || fixed_[i];
                 if (any) for (uint32_t i : g) fixed_[i] = 1;
             }
-            factor_.assign(n, 1.0);
-            for (size_t i = 0; i < n; ++i) move_[i] = D3(P[i]) - D3(start[i]);
-            gather(start, P, kPushRoom);   // pushed cloth can meet what it was clear of
-            st.unguarded = 0;
+            // Pushed cloth can meet what it was clear of: a wider search around the particles that push.
+            for (size_t i = 0; i < n && !everywhere; ++i)
+                for (uint32_t y : yielded_) { const Vec3 d = P[i] - P[y]; if (glm::dot(d, d) < kPushReach * kPushReach) { room_[i] = kPushRoom; break; } }
+            startAgain();
         }
+        // Whatever the rounds above did not settle: a particle never ends in the body because of the guard.
+        for (size_t i = 0; !settled && i < n; ++i) {
+            if ((factor_[i] >= 1.0 && !moved_[i]) || !inside(i, Vec3(D3(start[i]) + move_[i]))) continue;
+            released_.assign(1, static_cast<uint32_t>(i));
+            for (const auto& g : groups_) if (std::find(g.begin(), g.end(), static_cast<uint32_t>(i)) != g.end()) released_ = g;
+            for (uint32_t k : released_) { factor_[k] = 1.0; moved_[k] = 0; move_[k] = D3(P[k]) - D3(start[k]); tangled_[k] = 1; yielded_.push_back(k); }
+        }
+        st.yielded = yielded_.size();
         for (const Pair& p : pairs_) if (p.crossed) for (uint32_t v : p.v) tangled_[v] = 1;   // no longer on the sides they started on
         for (size_t i = 0; i < n; ++i) {
             if (factor_[i] >= 1.0 && !moved_[i]) continue;
@@ -169,6 +302,7 @@ private:
     static constexpr int kYieldRounds = 3;
     static constexpr int kPushPasses = 20;       // moving planes when cloth is pushed: a push travels from layer to layer
     static constexpr float kPushRoom = 0.008f;   // m, the farthest a particle is pushed in one substep
+    static constexpr float kPushReach = 0.05f;   // m around a pushing particle in which the cloth it can move is looked for first
     void separate(const std::vector<Vec3>& start, ClothCrossingGuardStats& st, bool push) {
         const size_t n = layer_.size();
         const int moving = push ? kPushPasses : kMovingPasses;
@@ -211,22 +345,12 @@ private:
         }
     }
 
-    static constexpr float kCell = 0.03f;
     struct Pair { std::array<uint32_t, 4> v; uint8_t first; bool off, crossed = false; };   // first: 1 = vertex and triangle, 2 = two edges
 
     bool guarded(uint32_t a, uint32_t b) const { return layer_[a] != layer_[b] || self_[layer_[a]]; }
     bool meets(const uint32_t* a, int na, const uint32_t* b, int nb) const {
         for (int i = 0; i < na; ++i) for (int j = 0; j < nb; ++j) if (weld_[a[i]] == weld_[b[j]]) return true;
         return false;
-    }
-    static void box(const uint32_t* v, int n, const std::vector<Vec3>& A, const std::vector<Vec3>& B, Vec3& lo, Vec3& hi, float room = static_cast<float>(kGap)) {
-        lo = glm::min(A[v[0]], B[v[0]]); hi = glm::max(A[v[0]], B[v[0]]);
-        for (int k = 1; k < n; ++k) { lo = glm::min(lo, glm::min(A[v[k]], B[v[k]])); hi = glm::max(hi, glm::max(A[v[k]], B[v[k]])); }
-        const Vec3 pad(room);
-        lo -= pad; hi += pad;
-    }
-    static bool overlap(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d) {
-        return a.x <= d.x && c.x <= b.x && a.y <= d.y && c.y <= b.y && a.z <= d.z && c.z <= b.z;
     }
     static bool pierces(const std::vector<Vec3>& X, const std::array<uint32_t, 2>& e, const std::array<uint32_t, 3>& t) {
         const D3 a(X[t[0]]), u = D3(X[t[1]]) - a, v = D3(X[t[2]]) - a, o(X[e[0]]), d = D3(X[e[1]]) - o;
@@ -241,41 +365,40 @@ private:
         return c >= 0.0 && b + c <= 1.0 && at >= 0.0 && at <= 1.0;
     }
 
-    void gather(const std::vector<Vec3>& X0, const std::vector<Vec3>& X1, float room) {
+    // The pairs whose swept boxes meet; the box of a particle is room_ wider on every side. Tangled cloth takes no part. Every
+    // particle and every edge belongs to one of its triangles, so a pair is found with the pair of their triangles, and once.
+    void gather(const std::vector<Vec3>& X0, const std::vector<Vec3>& X1) {
+        const size_t n = X0.size(), nt = tris_.size();
         pairs_.clear();
-        lo_.resize(tris_.size()); hi_.resize(tris_.size());
-        hash_.begin(kCell, tris_.size() * 4);
-        for (uint32_t t = 0; t < tris_.size(); ++t) { box(tris_[t].data(), 3, X0, X1, lo_[t], hi_[t], room); hash_.insert(lo_[t], hi_[t], t); }
-        hash_.finish();
-        stamp_.assign(tris_.size(), UINT32_MAX);
-        for (uint32_t i = 0; i < layer_.size(); ++i) {
-            if (tangled_[i]) continue;
-            Vec3 lo, hi;
-            box(&i, 1, X0, X1, lo, hi, room);
-            hash_.forEachCell(lo, hi, [&](uint32_t t) {
-                if (stamp_[t] == i) return;
-                stamp_[t] = i;
-                const auto& tr = tris_[t];
-                if (!overlap(lo, hi, lo_[t], hi_[t]) || !guarded(i, tr[0]) || meets(&i, 1, tr.data(), 3) || tangled_[tr[0]] || tangled_[tr[1]] || tangled_[tr[2]]) return;
-                pairs_.push_back({{i, tr[0], tr[1], tr[2]}, 1, false});
-            });
-        }
-        lo_.resize(edges_.size()); hi_.resize(edges_.size());
-        hash_.begin(kCell, edges_.size() * 3);
-        for (uint32_t e = 0; e < edges_.size(); ++e) { box(edges_[e].data(), 2, X0, X1, lo_[e], hi_[e], room); hash_.insert(lo_[e], hi_[e], e); }
-        hash_.finish();
-        stamp_.assign(edges_.size(), UINT32_MAX);
-        for (uint32_t e = 0; e < edges_.size(); ++e) {
-            const auto& a = edges_[e];
-            if (tangled_[a[0]] || tangled_[a[1]]) continue;
-            hash_.forEachCell(lo_[e], hi_[e], [&](uint32_t f) {
-                if (f <= e || stamp_[f] == e) return;
-                stamp_[f] = e;
-                const auto& b = edges_[f];
-                if (!overlap(lo_[e], hi_[e], lo_[f], hi_[f]) || !guarded(a[0], b[0]) || meets(a.data(), 2, b.data(), 2) || tangled_[b[0]] || tangled_[b[1]]) return;
-                pairs_.push_back({{a[0], a[1], b[0], b[1]}, 2, false});
-            });
-        }
+        pointBox_.resize(points_.size()); edgeBox_.resize(edges_.size()); triBox_.resize(nt); at_.resize(n);
+        for (size_t i = 0; i < n; ++i) { const Vec3 pad(room_[i]); at_[i] = tangled_[i] ? ClothBox() : ClothBox::of(glm::min(X0[i], X1[i]) - pad, glm::max(X0[i], X1[i]) + pad); }
+        for (size_t k = 0; k < points_.size(); ++k) pointBox_[k] = at_[points_[k]];
+        for (size_t e = 0; e < edges_.size(); ++e) edgeBox_[e] = tangled_[edges_[e][0]] | tangled_[edges_[e][1]] ? ClothBox() : at_[edges_[e][0]].joined(at_[edges_[e][1]]);
+        for (size_t t = 0; t < nt; ++t) triBox_[t] = at_[tris_[t][0]].joined(at_[tris_[t][1]]).joined(at_[tris_[t][2]]);
+        if (!tree_.ready()) tree_.build(tris_, X0);
+        tree_.refit(triBox_);
+        // Most triangles that meet are neighbours, whose elements share a point: that is asked first, without a branch for each.
+        auto points = [&](uint32_t s, uint32_t t) {   // the particles of s against t
+            const auto& r = triRoot_[t];
+            for (uint32_t k = firstPoint_[s]; k < firstPoint_[s + 1]; ++k) {
+                const uint32_t p = pointRoot_[k];
+                if (((p == r[0]) | (p == r[1]) | (p == r[2])) || !pointBox_[k].meets(triBox_[t])) continue;
+                const std::array<uint32_t, 4> v{points_[k], tris_[t][0], tris_[t][1], tris_[t][2]};
+                if (!(tangled_[v[1]] | tangled_[v[2]] | tangled_[v[3]])) pairs_.push_back({v, 1, false});
+            }
+        };
+        tree_.pairs(triBox_, [&](uint32_t s, uint32_t t) {
+            if (!guarded(tris_[s][0], tris_[t][0])) return;
+            points(s, t);
+            points(t, s);
+            for (uint32_t e = firstEdge_[s]; e < firstEdge_[s + 1]; ++e)
+                for (uint32_t f = firstEdge_[t]; f < firstEdge_[t + 1]; ++f) {
+                    const auto &a = edgeRoot_[e], &b = edgeRoot_[f];
+                    if (((a[0] == b[0]) | (a[0] == b[1]) | (a[1] == b[0]) | (a[1] == b[1])) || !edgeBox_[e].meets(edgeBox_[f])) continue;
+                    const std::array<uint32_t, 4> v{edges_[e][0], edges_[e][1], edges_[f][0], edges_[f][1]};
+                    pairs_.push_back({v, 2, false});
+                }
+        });
     }
 
     // From the second element to the first, between their closest points: the direction that separates two convex sets best.
@@ -378,17 +501,23 @@ private:
     }
 
     std::vector<uint8_t> layer_, self_, tangled_, fixed_, dirty_;
-    std::vector<uint32_t> weld_, stamp_;
+    std::vector<uint32_t> weld_;
     std::vector<std::vector<uint32_t>> groups_;
     std::vector<std::array<uint32_t, 3>> tris_;
     std::vector<std::array<uint32_t, 2>> edges_;
-    std::vector<Vec3> lo_, hi_;
+    std::vector<uint32_t> pointRoot_;                         // weld_ of the particles in points_, of the edges and of the triangles
+    std::vector<std::array<uint32_t, 2>> edgeRoot_;
+    std::vector<std::array<uint32_t, 3>> triRoot_;
+    std::vector<ClothBox> at_, pointBox_, edgeBox_, triBox_;   // per particle; per entry of points_, edge and triangle
+    std::vector<float> room_;
+    std::vector<uint32_t> yielded_, released_;
     std::vector<Pair> pairs_;
     std::vector<D3> move_;
     std::vector<double> factor_, cut_, added_;
     std::vector<D3> push_;
     std::vector<uint8_t> moved_;
-    clothcollision::SpatialHash hash_;
+    ClothTriangleTree tree_;
+    std::vector<uint32_t> firstPoint_, points_, firstEdge_;   // per triangle, the particles and the edges that belong to it
     size_t crossings_ = 0;
     bool ready_ = false;
 };

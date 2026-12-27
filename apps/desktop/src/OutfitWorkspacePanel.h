@@ -100,7 +100,7 @@ public:
         if (stale) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.45f, 0.1f, 1.0f));
         if (ImGui::Button(stale ? "Build & Fit (3D out of date)" : "Build & Fit")) { std::string m; say(s.buildPatternNow(m), m); status = m; }
         if (stale) ImGui::PopStyleColor();
-        garmentWorkBar(s);
+        steadyGarmentWorkBar(s);
 
         garmentList(s, d, status);
         libraryAdd(s, status);

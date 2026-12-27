@@ -9,6 +9,7 @@
 //   4. failures: an exception, a garment that cannot be set up, a simulation that becomes non-finite: no result, each with its reason
 //   5. settling an installed cloth further: equal to doing it in place, and the installed cloth is not touched
 //   6. cancel / replace repeatedly: bounded workers
+//   7. the outfit with crossingGuard and threadStretch on: reference == job, and still equal after moving on for a second
 #include "MotionClothHarness.h"
 #include "fitting/BoxerBriefsGarments.h"
 #include "fitting/GarmentFitJob.h"
@@ -191,6 +192,35 @@ void compare(const Case& c, GarmentSimulation& sessionSim, DeformableBodyCollide
     }
 }
 
+// The guard acts only when the garment is fitted, so both cloths are moved on after the fit.
+void optionsOn(const Case& plain) {
+    Case c = plain;
+    AvatarGarment g = *plain.garment;
+    g.sim.crossingGuard = g.sim.triangleMembrane = true;
+    c.name += ", options on";
+    c.garment = std::make_shared<const AvatarGarment>(std::move(g));
+    GarmentSimulation sim;
+    DeformableBodyCollider collider;
+    const Numbers ref = reference(c, sim, collider);
+    Job job;
+    job.start(input(c), 0);
+    waitFor(job);
+    GarmentFitResult r;
+    CLO3D_CHECK(job.take(r) && r.sim && r.collider);
+    CLO3D_CHECK(sameBits(ref.positions, r.sim->solver().positions) && sameBits(ref.velocities, r.sim->solver().velocities));
+    DeformableBodyCollider mine = std::move(*r.collider);
+    r.collider.reset();
+    r.sim->rebindCollider(mine);
+    sim.resetCrossingGuardStats();
+    r.sim->resetCrossingGuardStats();
+    for (int frame = 0; frame < 60; ++frame) CLO3D_CHECK(sim.step(1.0f / 60.0f, false).finite && r.sim->step(1.0f / 60.0f, false).finite);
+    const size_t near = sim.crossingGuardStats().pairs;
+    std::printf("OPTIONS on: %zu membranes, guard looked at %zu pairs, equal after 60 frames=%d\n", sim.solver().membranes.size(), near,
+                sameBits(sim.solver().positions, r.sim->solver().positions) ? 1 : 0);
+    CLO3D_CHECK(!sim.solver().membranes.empty() && near > 0 && near == r.sim->crossingGuardStats().pairs);
+    CLO3D_CHECK(sameBits(sim.solver().positions, r.sim->solver().positions) && sameBits(sim.solver().velocities, r.sim->solver().velocities));
+}
+
 void cancelAndRestart(const Case& c, const Numbers& ref) {
     Job job;
     // Where the cancel arrives: during the second step, while the seams close, and with the result finished but not published.
@@ -313,7 +343,9 @@ int main() {
     std::printf("BOXER_BRIEFS fingerprint=%s\n", doc::hex64(doc::computeSewnFingerprint(briefs.garment->sewn)).c_str());
     CLO3D_CHECK(doc::computeSewnFingerprint(briefs.garment->sewn) == 0x40462b5dfd4e413aull);
     compare(briefs, sessionSim, sessionCollider, 1);
-    compare(makeOutfit(), sessionSim, sessionCollider, 1);
+    const Case both = makeOutfit();
+    compare(both, sessionSim, sessionCollider, 1);
+    optionsOn(both);
     std::printf("test_garment_fit_job PASSED\n");
     return 0;
 }

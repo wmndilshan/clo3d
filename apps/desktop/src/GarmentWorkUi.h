@@ -68,6 +68,28 @@ inline void garmentWorkBar(SimulationSession& s) {
     }
 }
 
+// The same above rows that can be clicked (phase 21). Work ends when it ends: the rows below must not move under the pointer, or a value goes into
+// the wrong field. When the block grows or shrinks, the scroll position changes with it. What cannot be scrolled away stays as empty room
+// until the pointer has left the panel.
+inline void steadyGarmentWorkBar(SimulationSession& s) {
+    const float top = ImGui::GetCursorPosY(), scroll = ImGui::GetScrollY();
+    garmentWorkBar(s);
+    const float height = ImGui::GetCursorPosY() - top;
+    float& room = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID("garment work room"), height);
+    const float drawn = room;   // a new scroll position counts from the next frame: this one keeps the old room
+    if (height > room) {
+        if (scroll > 0.0f) ImGui::SetScrollY(scroll + height - room);
+        room = height;
+        if (scroll <= 0.0f) return;   // at the top the block is what the user should see
+    } else if (height < room) {
+        const float give = std::min(scroll, room - height);
+        if (give > 0.0f) ImGui::SetScrollY(scroll - give);
+        room -= give;
+        if (!ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem | ImGuiHoveredFlags_AllowWhenBlockedByPopup)) room = height;
+    }
+    ImGui::SetCursorPosY(top + drawn);
+}
+
 // What the inspection found on the fitted garment, most serious first. Returns the piece whose entry was clicked ("" = none).
 inline std::string fitFindings(const SimulationSession& s) {
     std::string clicked;
