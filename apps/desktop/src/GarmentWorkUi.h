@@ -113,6 +113,11 @@ inline void clothSettings(SimulationSession& s, std::string& status) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("The two sides of a seam meet the body as one point, so seams neither open nor strain the cloth beside them.");
         if (ImGui::Checkbox("Moves on the body", &moving)) { s.applyDocumentParameter("movingFit", moving, m); status = m; }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cloth slips where it is pulled harder than friction can hold it, and a waist can slide down and tilt. Grip and contact pressure are estimates.");
+        bool guard = d.simulation.crossingGuard, threads = d.simulation.threadStretch;
+        if (ImGui::Checkbox("Cloth stays on its side", &guard)) { s.applyDocumentParameter("crossingGuard", guard, m); status = m; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("While the avatar moves, garments worn over each other and folds are stopped before they pass through each other. Takes longer to simulate.");
+        if (ImGui::Checkbox("Stretch along the threads", &threads)) { s.applyDocumentParameter("threadStretch", threads, m); status = m; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Warp, weft and shear act as separate properties of the cloth, whichever way the mesh lies. A measured shear value then has its full effect.");
     }
 }
 

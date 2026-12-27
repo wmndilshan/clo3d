@@ -721,7 +721,7 @@ inline std::string allocInstanceId(GarmentDocument& d) { return "g" + std::to_st
 
 // Style parameters of a garment (the shared simulation / resolution parameters are the outfit's, not a garment's).
 inline bool isStyleParameter(const GarmentDocument& g, const std::string& name) {
-    if (name == "meshSpacingM" || name == "collisionOffsetM" || name == "surfaceContact" || name == "selfCollision" || name == "pressedSeams" || name == "contactFriction" || name == "joinedSeams" || name == "movingFit") return false;
+    if (name == "meshSpacingM" || name == "collisionOffsetM" || name == "surfaceContact" || name == "selfCollision" || name == "pressedSeams" || name == "contactFriction" || name == "joinedSeams" || name == "movingFit" || name == "crossingGuard" || name == "threadStretch") return false;
     for (const auto& p : listParameters(g)) if (p.name == name) return true;
     return false;
 }
@@ -935,7 +935,7 @@ inline nlohmann::json outfitView(const GarmentDocument& d) {
         const GarmentDocument comp = componentDocument(d, i);
         nlohmann::json params = nlohmann::json::array();
         for (const auto& p : listParameters(i.garment)) {
-            if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction" || p.name == "joinedSeams" || p.name == "movingFit") continue;
+            if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction" || p.name == "joinedSeams" || p.name == "movingFit" || p.name == "crossingGuard" || p.name == "threadStretch") continue;
             params.push_back({{"name", p.name}, {"label", p.label}, {"kind", p.kind}, {"unit", p.unit}, {"min", p.minVal}, {"max", p.maxVal}, {"value", p.currentValue}});
         }
         const conv::Capability cap = conv::capability(i.garment.garmentKind);
@@ -972,7 +972,7 @@ inline nlohmann::json garmentLibrary() {
         const GarmentDocument g = createDefault(k);
         nlohmann::json params = nlohmann::json::array();
         for (const auto& p : listParameters(g)) {
-            if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction" || p.name == "joinedSeams" || p.name == "movingFit") continue;
+            if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction" || p.name == "joinedSeams" || p.name == "movingFit" || p.name == "crossingGuard" || p.name == "threadStretch") continue;
             params.push_back({{"name", p.name}, {"label", p.label}, {"kind", p.kind}, {"unit", p.unit}, {"min", p.minVal}, {"max", p.maxVal}, {"default", p.currentValue}});
         }
         const conv::Capability cap = conv::capability(k);

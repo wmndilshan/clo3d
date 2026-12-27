@@ -18,6 +18,7 @@
 #include "../garment/SewnGarmentBuilder.h"
 #include "../physics/XPBDClothSolver.h"
 #include "../physics/ClothTriangleCollision.h"
+#include "../physics/ClothCrossingGuard.h"
 #include "../scene/DeformableBodyCollider.h"
 #include "BodyClothTriangleContact.h"
 #include <chrono>
@@ -96,6 +97,15 @@ struct ClothSimSettings {
     // Multi-layer outfits (all off by default): triangle-based layer and self-collision (ClothTriangleCollision.h)
     // over SewnGarment::vertexLayer; when enabled it replaces the face-only layerSplit test above.
     ClothCollisionConfig collision;
+    // Cloth cannot pass through cloth (phase 20, opt-in; ClothCrossingGuard.h): after everything else in a substep, the motion of
+    // close pairs is shortened where they would cross. Acts between the layers of `collision` and within its selfLayers, once the
+    // garment is fitted: while it is sewn, pieces still have to pass each other.
+    bool crossingGuard = false;
+    // Stretch and shear per triangle along the threads (phase 20, opt-in; XPBDMembrane.h) instead of along the mesh edges. The
+    // shear stiffness of an orthotropic material is then what the cloth has: the springs give a quarter of it. A material with
+    // one stiffness and no shear value gets kUnstatedShear of it, what its springs give. Not with nonlinear tensile curves.
+    bool triangleMembrane = false;
+    static constexpr float kUnstatedShear = 0.25f;
     // Directional orthotropic knit properties (course / wale)
     bool orthotropic = false;
     float stretchWale = 1500.0f;    // N/m (longitudinal / wale / warp)
@@ -251,6 +261,8 @@ public:
         renderMesh_ = other.renderMesh_;
         layerTris_.clear();
         collision_ = other.collision_;
+        guard_ = other.guard_;
+        guardStats_ = {};
         clothFollow_ = other.clothFollow_;
         collisionStats_ = {};
         attachments_ = other.attachments_;
@@ -287,6 +299,7 @@ public:
         }
         applyPanelGrains(garment);
         applyTriangleMaterials(garment);
+        if (settings.triangleMembrane) buildMembranes(garment);
         configureSolver();
         solver_.positions = garment.placedMesh.vertices;
         solver_.prevPositions = solver_.positions;
@@ -343,6 +356,7 @@ public:
             }
             collisionExemptAtSetup_ = collision_.exemptCurrentContacts(solver_.positions);
         }
+        setCrossingGuard(settings.crossingGuard);
         seamInitialGap_.clear();
         for (const auto& c : solver_.sewingConstraints) seamInitialGap_.push_back(c.restDistance);
         renderMesh_ = garment.placedMesh;
@@ -557,6 +571,23 @@ public:
     // Triangle collision counters accumulated since the last reset (ClothSimSettings::collision).
     const ClothCollisionStats& collisionStats() const { return collisionStats_; }
     void resetCollisionStats() { collisionStats_ = {}; }
+    // ClothSimSettings::crossingGuard, also for a garment that is already fitted. Needs cloth collision (`collision`).
+    void setCrossingGuard(bool on) {
+        settings_.crossingGuard = on;
+        guard_ = ClothCrossingGuard();
+        if (!on || !settings_.collision.enabled()) return;
+        std::vector<uint8_t> layer = garment_.vertexLayer;
+        layer.resize(solver_.positions.size(), 0);
+        std::vector<uint32_t> root(solver_.positions.size());
+        std::iota(root.begin(), root.end(), 0u);
+        auto find = [&](uint32_t x) { while (root[x] != x) x = root[x] = root[root[x]]; return x; };
+        for (const auto& p : garment_.sewing) root[find(p.a)] = find(p.b);
+        for (uint32_t i = 0; i < root.size(); ++i) root[i] = find(i);
+        guard_.setup(garment_.flatMesh.indices, layer, settings_.collision.selfLayers, std::move(root));
+    }
+    const ClothCrossingGuard& crossingGuard() const { return guard_; }
+    const ClothCrossingGuardStats& crossingGuardStats() const { return guardStats_; }   // summed since the last reset
+    void resetCrossingGuardStats() { guardStats_ = {}; }
     size_t collisionExemptAtSetup() const { return collisionExemptAtSetup_; }
     size_t collisionExemptPairs() const { return collision_.exemptPairs(); }
 
@@ -593,6 +624,8 @@ private:
         pressure_.clear();
         clothFollow_.clear();
         collision_ = ClothTriangleCollision();
+        guard_ = ClothCrossingGuard();
+        guardStats_ = {};
         seamInitialGap_.clear();
         seamHinges_.clear();
         bandTargets_.clear();
@@ -664,7 +697,10 @@ private:
             }
         }
         for (size_t i = 0; i < count; ++i) inertia_[i] = solver_.invMass[i] > 0.0f ? 1.0f / (solver_.invMass[i] * h * h) : 0.0f;
-        for (const auto& c : solver_.distanceConstraints) {
+        for (const auto& m : solver_.membranes) membrane::addForce(m, solver_.positions, pull_, true);
+        for (size_t k = 0; k < solver_.distanceConstraints.size(); ++k) {
+            const auto& c = solver_.distanceConstraints[k];
+            if (!solver_.membranes.empty() && !solver_.springActive[k]) continue;
             const Vec3 d = solver_.positions[c.p2] - solver_.positions[c.p1];
             const float l = glm::length(d);
             if (l <= c.restLength || l < 1e-6f) continue;   // slack cloth does not push
@@ -765,6 +801,11 @@ private:
                 bucket += std::chrono::duration<double, std::milli>(now - mark).count();
                 mark = now;
             };
+            const bool guarding = guard_.ready() && !fitting_;
+            if (guarding) {
+                guardStart_ = solver_.prevPositions;   // where the substep began: the steps below move prevPositions too
+                if (s == 0) guard_.findTangles(guardStart_);
+            }
             // Placed once per substep: by the contact detection hook when triangle contacts are on, else here.
             if (interpolatedSubstep_ != s) collider_->setInterpolation(static_cast<float>(s + 1) / static_cast<float>(n));
             interpolatedSubstep_ = -1;
@@ -918,6 +959,13 @@ private:
                 for (size_t i = 0; i < solver_.positions.size(); ++i)
                     if (solver_.invMass[i] > 0.0f && solver_.positions[i].y < settings_.floorY + settings_.thickness)
                         solver_.positions[i].y = settings_.floorY + settings_.thickness;
+            }
+            if (guarding) {
+                const float least = kGuardDepth * settings_.thickness;
+                guardStats_.add(guard_.apply(guardStart_, solver_.positions, solver_.prevPositions, solver_.invMass, [&](size_t i, const Vec3& x) {
+                    const BodyContact c = collider_->closest(x);
+                    return c.found && c.signedDistance < least;
+                }));
             }
             frameProjection_.corrected += ps.corrected;
             frameProjection_.sideKept += ps.sideKept;
@@ -1586,6 +1634,42 @@ private:
         }
     }
 
+    // ClothSimSettings::triangleMembrane. Triangles at a gathered stitch line keep their springs: their edge there is shorter than
+    // the cloth it is cut from, which one flat triangle cannot say.
+    void buildMembranes(const SewnGarment& g) {
+        solver_.membranes.clear();
+        solver_.springActive.clear();
+        const auto& V = g.flatMesh.vertices;
+        const auto& I = g.flatMesh.indices;
+        if (!settings_.waleCurve.empty() || !settings_.courseCurve.empty()) return;
+        for (const auto& m : settings_.materials) if (!m.waleCurve.empty() || !m.courseCurve.empty()) return;
+        std::set<uint64_t> gathered, springs;
+        for (const auto& e : g.gathered) gathered.insert(XPBDClothSolver::pairKey(e.a, e.b));
+        std::vector<XPBDMembraneData> made;
+        for (size_t t = 0; 3 * t + 2 < I.size(); ++t) {
+            const std::array<uint32_t, 3> v{I[3 * t], I[3 * t + 1], I[3 * t + 2]};
+            Vec2 grain = settings_.defaultGrainDirUV;
+            const uint32_t panel = v[0] < g.vertexPanel.size() ? g.vertexPanel[v[0]] : 0;
+            if (panel < settings_.panelGrainDirUV.size() && glm::length(settings_.panelGrainDirUV[panel]) >= 1e-6f) grain = settings_.panelGrainDirUV[panel];
+            float warp = settings_.stretchStiffness, weft = warp, shear = ClothSimSettings::kUnstatedShear * warp;
+            const auto stated = [&](const auto& m) {
+                if (m.orthotropic) { warp = m.stretchWale; weft = m.stretchCourse; shear = m.shearStiffness > 0.0f ? m.shearStiffness : ClothSimSettings::kUnstatedShear * 0.5f * (warp + weft); }
+                else { warp = weft = m.stretchStiffness; shear = ClothSimSettings::kUnstatedShear * warp; }
+            };
+            if (settings_.materials.empty()) stated(settings_);
+            else stated(settings_.materials[std::min<size_t>(t < g.triangleMaterial.size() ? g.triangleMaterial[t] : 0, settings_.materials.size() - 1)]);
+            bool drawn = false;
+            for (int k = 0; k < 3; ++k) drawn = drawn || gathered.count(XPBDClothSolver::pairKey(v[k], v[(k + 1) % 3]));
+            XPBDMembraneData m;
+            if (!drawn && membrane::make(v, {Vec2(V[v[0]]), Vec2(V[v[1]]), Vec2(V[v[2]])}, grain, warp, weft, shear, m)) made.push_back(m);
+            else for (int k = 0; k < 3; ++k) springs.insert(XPBDClothSolver::pairKey(v[k], v[(k + 1) % 3]));
+        }
+        if (made.empty()) return;
+        solver_.membranes = std::move(made);
+        solver_.springActive.reserve(solver_.distanceConstraints.size());
+        for (const auto& c : solver_.distanceConstraints) solver_.springActive.push_back(springs.count(XPBDClothSolver::pairKey(c.p1, c.p2)) ? 1 : 0);
+    }
+
     // Maps local panel grainlines onto edge constraint orientations and updates linear orthotropic blend compliance.
     void applyPanelGrains(const SewnGarment& g) {
         if (settings_.panelGrainDirUV.empty() || g.vertexPanel.empty()) return;
@@ -1692,6 +1776,12 @@ private:
     std::vector<SewnGarment::ClothPointAttachment> clothFollow_;   // kinematic cloth attachments
     ClothTriangleCollision collision_;
     ClothCollisionStats collisionStats_;
+    ClothCrossingGuard guard_;
+    ClothCrossingGuardStats guardStats_;
+    std::vector<Vec3> guardStart_;
+    // Of the body offset: cloth nearer to the skin than this is not held back by other cloth. Of -0.25, 0.5 and 0.8, measured on
+    // three outfits (CLOTH_CROSSING_GUARD.md), 0.5 left the fewest crossings.
+    static constexpr float kGuardDepth = 0.5f;
     size_t collisionExemptAtSetup_ = 0;
     std::vector<std::array<uint32_t, 3>> layerTris_;
     std::unordered_map<int64_t, std::vector<uint32_t>> layerGrid_;

@@ -88,6 +88,8 @@ Documents are kept where they were written, and historical reports are retained 
 - [engineering/EDITING_LIFECYCLE_AND_RECOVERY.md](engineering/EDITING_LIFECYCLE_AND_RECOVERY.md): how unsaved work outside the garment document is tracked, protected, saved and recovered after a crash; ownership of background work (phase 15, 2026-12-23)
 - [engineering/GARMENT_COMPOSER.md](engineering/GARMENT_COMPOSER.md): how a design (a form or a sentence) becomes an ordinary editable pattern (phase 17, 2026-12-24)
 - [engineering/GARMENT_INSPECTION.md](engineering/GARMENT_INSPECTION.md): the fit check: what it finds, where, and what it suggests; used by the window, the CLI and the assistant (phase 17, 2026-12-24)
+- [engineering/CLOTH_CROSSING_GUARD.md](engineering/CLOTH_CROSSING_GUARD.md): opt-in. Garments worn over each other kept from passing through each other; where it helps and where it does not (phase 20, 2026-12-27)
+- [engineering/TRIANGLE_MEMBRANE.md](engineering/TRIANGLE_MEMBRANE.md): opt-in. Warp, weft and shear as separate properties of the cloth; why it is not the default (phase 20, 2026-12-27)
 - [engineering/STUDIO_RENDERING.md](engineering/STUDIO_RENDERING.md): the 3D view: shadows, smooth cloth, stretch colours, and what it does not show (phase 17, 2026-12-24)
 - [engineering/PHASE_18_IMPLEMENTATION_REPORT.md](engineering/PHASE_18_IMPLEMENTATION_REPORT.md): phase 18 report. Garments built like sewn clothing, movement before and after, the assistant with a language model, what became worse, limits (2026-12-25)
 - [engineering/PHASE_17_IMPLEMENTATION_REPORT.md](engineering/PHASE_17_IMPLEMENTATION_REPORT.md): phase 17 report. Garments from a description, measured quality, movement, frame times, limits (2026-12-24)

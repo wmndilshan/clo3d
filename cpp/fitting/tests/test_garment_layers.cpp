@@ -91,6 +91,17 @@ int main() {
     std::printf("OUTFIT one garment through the other %zu, any cloth through cloth %zu, inside the body %zu, gap %.2f mm, stretch p95 %.1f %%, serious %zu\n", through, report.throughCloth,
                 report.particlesInside, 1000 * report.seamGap, 100 * report.stretchP95, report.major());
     CLO3D_CHECK(through == 0 && report.particlesInside == 0 && report.seamGap < 0.004f && report.major() == 0);
+
+    // The two settings of phase 20 reach the simulation of an outfit only when its document asks for them.
+    CLO3D_CHECK(!r.garment.sim.crossingGuard && !r.garment.sim.triangleMembrane && !sim.crossingGuard().ready() && sim.solver().membranes.empty());
+    for (const char* name : {"crossingGuard", "threadStretch"}) CLO3D_CHECK(doc::setParameter(d, name, true, false, "test", "test").valid);
+    const outfit::Plan guardedPlan = outfit::plan(d, body.landmarks, joints, &body);
+    CLO3D_CHECK(guardedPlan.ok);
+    const outfit::Result guarded = outfit::assemble(guardedPlan, collider);
+    CLO3D_CHECK(guarded.ok && guarded.garment.sim.crossingGuard && guarded.garment.sim.triangleMembrane);
+    GarmentSimulation both;
+    CLO3D_CHECK(both.setupSewn(guarded.garment.sewn, collider, guarded.garment.sim));
+    CLO3D_CHECK(both.crossingGuard().ready() && !both.solver().membranes.empty());
     std::printf("test_garment_layers passed\n");
     return 0;
 }

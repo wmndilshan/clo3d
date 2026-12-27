@@ -92,8 +92,8 @@ void offByDefault() {
     doc::GarmentDocument d;
     CLO3D_CHECK(doc::createPatternDocument("aline_skirt", body.landmarks, d, "Skirt", "test", "test").valid);
     const std::string text = doc::toJson(d).dump();
-    for (const char* key : {"joinedSeams", "movingFit", "\"measurement\""}) CLO3D_CHECK(text.find(key) == std::string::npos);
-    auto off = [](const AvatarGarment& g) { return !g.sim.weldSeamContact && !g.sim.bandRide.enabled && !g.sim.frictionAgainstTension && !g.sim.squeezedHalfway && !g.sim.collision.layerInnerPoints && !g.sim.bodyFrictionSubstepReference; };
+    for (const char* key : {"joinedSeams", "movingFit", "crossingGuard", "threadStretch", "\"measurement\""}) CLO3D_CHECK(text.find(key) == std::string::npos);
+    auto off = [](const AvatarGarment& g) { return !g.sim.weldSeamContact && !g.sim.bandRide.enabled && !g.sim.frictionAgainstTension && !g.sim.squeezedHalfway && !g.sim.collision.layerInnerPoints && !g.sim.bodyFrictionSubstepReference && !g.sim.crossingGuard && !g.sim.triangleMembrane; };
     CLO3D_CHECK(off(built(d)));
     // A garment designed in phase 18 keeps the settings it was saved with.
     d.simulation.pressedSeams = d.simulation.contactFriction = d.simulation.selfCollision = true;
@@ -103,6 +103,11 @@ void offByDefault() {
     CLO3D_CHECK(doc::fromJson(doc::toJson(d), again).valid && again.simulation.joinedSeams && again.simulation.movingFit);
     const AvatarGarment on = built(again);
     CLO3D_CHECK(on.sim.weldSeamContact && on.sim.postCollisionSeamPasses == 0 && on.sim.bandRide.enabled && on.sim.frictionAgainstTension && on.sim.thickness == 0.008f);
+    CLO3D_CHECK(!on.sim.crossingGuard && !on.sim.triangleMembrane);   // neither option brings the phase 20 ones with it
+    d.simulation.crossingGuard = d.simulation.threadStretch = true;
+    CLO3D_CHECK(doc::fromJson(doc::toJson(d), again).valid && again.simulation.crossingGuard && again.simulation.threadStretch);
+    const AvatarGarment threads = built(again);
+    CLO3D_CHECK(threads.sim.crossingGuard && threads.sim.triangleMembrane);
 }
 
 void everyOption() {

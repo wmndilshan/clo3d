@@ -109,6 +109,7 @@ All are sewn from real pattern pieces except the legacy shell, the saree and the
 - Every garment is fitted on a worker with the unchanged CPU solver; the avatar keeps its garment until the new one is fitted; real progress, cancel, stale results discarded (Phase 16, `ASYNC_FINAL_FIT.md`).
 - New garments from a form or a sentence (tops, dresses, skirts, trousers, one-piece) as ordinary editable patterns; a fit check that names each problem and its place; the assistant proposes and refits improvements (Phase 17, `GARMENT_COMPOSER.md`, `GARMENT_INSPECTION.md`).
 - Constructed garments: darts, gathers, bands, collars, facings and zips; pressed seams and contact friction for designer garments (Phase 18, `GARMENT_COMPOSER.md`).
+- Two opt-in solver settings, off everywhere: garments kept from passing through each other (`crossingGuard`, `CLOTH_CROSSING_GUARD.md`) and stretch along the threads (`threadStretch`, `TRIANGLE_MEMBRANE.md`). Ideas from NeDO / Newton and FashionCraft, implemented independently (Phase 20).
 - Studio rendering: shadows, smooth cloth, thread relief, stretch colours; separate from the simulation (Phase 17, `STUDIO_RENDERING.md`).
 - Scripted desktop UI tests (`clo3d_desktop --ui-script`, Dear ImGui test-engine hooks; `desktop_outfit_builder_ui`).
 
@@ -153,6 +154,7 @@ Source: `GENERALIZED_DRAPING_VALIDATION.md`.
 
 **Performance and desktop**
 - **Designer garments (Phase 18):** front bodices stretch 10 to 14 % lengthwise over the chest; slim trousers exceed the motion limit in a squat (about 28 %); a held waist does not ride down; a waistband shows through a close tee.
+- **Phase 20 settings:** `crossingGuard` left more crossings than without it in two of six outfit movements; with `threadStretch` slim trousers fail the squat (24.1 %). Neither was tested on the registered garments.
 - **Step time:** the saree outfit settles on a worker since Phase 16; its motion simulation is on the main thread. Accurate steps cost about 370–550 ms per frame for the saree outfits and about 270 ms for legacy.
 - **GPU path:** no GPU deforming-body collision; the GPU solver is used for the legacy shell only.
 

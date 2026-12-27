@@ -231,6 +231,11 @@ struct DocumentSimulationSettings {
     // the skin's motion in every substep) and a closed waist can slide down and tilt (bandRide). Opt-in in the same way.
     bool joinedSeams = false;
     bool movingFit = false;
+    // Pattern documents only (phase 20): cloth cannot pass through cloth while the garment moves (ClothSimSettings::crossingGuard,
+    // with selfCollision or in an outfit), and stretch and shear are measured along the threads of every triangle instead of
+    // along the mesh edges (ClothSimSettings::triangleMembrane). Opt-in in the same way.
+    bool crossingGuard = false;
+    bool threadStretch = false;
     bool postCollisionSeamPassesOverride = false;
     int postCollisionSeamPasses = 1;
 };
@@ -619,6 +624,8 @@ inline std::vector<ParameterSpec> listParameters(const GarmentDocument& doc) {
         addB("contactFriction", "Friction in proportion to contact pressure (off: slip damping)", doc.simulation.contactFriction);
         addB("joinedSeams", "Sewn edges meet the body as one (off: each edge separately)", doc.simulation.joinedSeams);
         addB("movingFit", "Moves on the body: cloth and waist slide when they are pulled (off: the waist is held in place)", doc.simulation.movingFit);
+        addB("crossingGuard", "Garments and folds cannot pass through each other while they move (off: they are only pushed apart)", doc.simulation.crossingGuard);
+        addB("threadStretch", "Stretch and shear along the threads of the cloth (off: along the edges of the mesh)", doc.simulation.threadStretch);
     }
     return out;
 }
@@ -929,6 +936,10 @@ inline ValidationResult setParameter(GarmentDocument& doc, const std::string& pa
         doc.simulation.joinedSeams = nextVal.get<bool>();
     } else if (param == "movingFit") {
         doc.simulation.movingFit = nextVal.get<bool>();
+    } else if (param == "crossingGuard") {
+        doc.simulation.crossingGuard = nextVal.get<bool>();
+    } else if (param == "threadStretch") {
+        doc.simulation.threadStretch = nextVal.get<bool>();
     } else if (doc.garmentKind == "jeans" || doc.garmentKind == "shorts" || doc.garmentKind == "boxer_shorts") {
         TrouserStyle& s = doc.trouserStyle;
         if (param == "waistDrop") s.waistDrop = nextVal.get<float>();
@@ -1329,6 +1340,8 @@ inline ValidationResult buildGarment(GarmentDocument& doc, const BodyLandmarks& 
         // As the registered tees and trousers: one post-collision seam pass closes the seams at the underarm and the inseam.
         if (legPieces || sleevePieces) outGarment.sim.postCollisionSeamPasses = 1;
         if (doc.simulation.joinedSeams) { outGarment.sim.weldSeamContact = true; outGarment.sim.postCollisionSeamPasses = 0; }
+        outGarment.sim.crossingGuard = doc.simulation.crossingGuard;
+        outGarment.sim.triangleMembrane = doc.simulation.threadStretch;
         if (doc.simulation.movingFit) outGarment.sim.squeezedHalfway = outGarment.sim.collision.layerInnerPoints = true;   // acts between the garments of an outfit
         if (doc.simulation.movingFit) outGarment.sim.bodyFrictionSubstepReference = outGarment.sim.frictionAgainstTension = true;
         if (doc.simulation.movingFit) outGarment.sim.bandRide.enabled = outGarment.fit.bandSewnTogether = outGarment.fit.bandEvenTension = outGarment.fit.bindBandAtStart = true;
@@ -1398,7 +1411,7 @@ inline ValidationResult buildGarment(GarmentDocument& doc, const BodyLandmarks& 
 inline nlohmann::json styleToJson(const GarmentDocument& doc) {
     nlohmann::json j = nlohmann::json::object();
     for (const auto& p : listParameters(doc)) {
-        if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction" || p.name == "joinedSeams" || p.name == "movingFit") continue;
+        if (p.name == "meshSpacingM" || p.name == "collisionOffsetM" || p.name == "surfaceContact" || p.name == "selfCollision" || p.name == "pressedSeams" || p.name == "contactFriction" || p.name == "joinedSeams" || p.name == "movingFit" || p.name == "crossingGuard" || p.name == "threadStretch") continue;
         j[p.name] = p.currentValue;
     }
     return j;
@@ -1455,6 +1468,8 @@ inline nlohmann::json toJson(const GarmentDocument& doc) {
     if (doc.simulation.contactFriction) j["simulation"]["contactFriction"] = true;
     if (doc.simulation.joinedSeams) j["simulation"]["joinedSeams"] = true;
     if (doc.simulation.movingFit) j["simulation"]["movingFit"] = true;
+    if (doc.simulation.crossingGuard) j["simulation"]["crossingGuard"] = true;
+    if (doc.simulation.threadStretch) j["simulation"]["threadStretch"] = true;
     j["avatar"] = {
         {"avatarId", doc.avatar.avatarId},
         {"assetRelativePath", doc.avatar.assetRelativePath},
@@ -1669,7 +1684,8 @@ inline ValidationResult fromJson(const nlohmann::json& root, GarmentDocument& ou
             doc.simulation.selfCollision = sm["selfCollision"].get<bool>();
         }
         for (const auto& [key, target] : {std::pair<const char*, bool*>{"pressedSeams", &doc.simulation.pressedSeams}, {"contactFriction", &doc.simulation.contactFriction},
-                                          {"joinedSeams", &doc.simulation.joinedSeams}, {"movingFit", &doc.simulation.movingFit}}) {
+                                          {"joinedSeams", &doc.simulation.joinedSeams}, {"movingFit", &doc.simulation.movingFit},
+                                          {"crossingGuard", &doc.simulation.crossingGuard}, {"threadStretch", &doc.simulation.threadStretch}}) {
             if (!sm.contains(key)) continue;
             if (!sm[key].is_boolean()) return ValidationResult::fail("INVALID_TYPE", std::string("simulation.") + key, "Expected boolean");
             *target = sm[key].get<bool>();

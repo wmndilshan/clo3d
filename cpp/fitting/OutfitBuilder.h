@@ -450,6 +450,12 @@ inline void stageSettings(std::vector<InstancePart>& parts, size_t last, AvatarG
     combined.sim.bandRide = {};
     combined.sim.frictionAgainstTension = false;
     combined.sim.squeezedHalfway = false;
+    combined.sim.crossingGuard = false;
+    combined.sim.triangleMembrane = false;
+    for (size_t k = 0; k <= last; ++k) {
+        combined.sim.crossingGuard = combined.sim.crossingGuard || parts[k].garment.sim.crossingGuard;
+        combined.sim.triangleMembrane = combined.sim.triangleMembrane || parts[k].garment.sim.triangleMembrane;
+    }
     combined.sim.seamBending = 0.0f;
     combined.sim.coulombFriction = false;
     {

@@ -224,4 +224,11 @@ if(BUILD_TESTING)
     add_executable(test_analytic_bending_gradient tests/test_analytic_bending_gradient.cpp)
     target_link_libraries(test_analytic_bending_gradient PRIVATE clo3d_physics)
     add_test(NAME test_analytic_bending_gradient COMMAND test_analytic_bending_gradient)
+
+    # Cloth kept from passing through cloth, and warp, weft and shear per triangle (phase 20; both opt-in).
+    foreach(name test_cloth_crossing_guard test_xpbd_membrane)
+        add_executable(${name} tests/${name}.cpp)
+        target_link_libraries(${name} PRIVATE clo3d_physics)
+        add_test(NAME ${name} COMMAND ${name})
+    endforeach()
 endif()
